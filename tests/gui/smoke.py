@@ -86,7 +86,7 @@ def main():
     base = "http://127.0.0.1:%d" % port
     time.sleep(0.8)
     procs = []
-    clip_saved = U.get_clipboard()
+    clip_saved = None
     try:
         # ---------------- 1. start with --job --------------------------------------------
         j1 = U.write_job(os.path.join(JOBS, "job1.txt"), url=base + "/r/big30.bin", dir=OUT)
@@ -203,10 +203,10 @@ def main():
         # ---------------- 6. clipboard watch -> Add dialog ---------------------------------
         # The clipboard is shared: a real U-loader window that watches it would
         # pop up its own Add dialog for these test links. Only with no such window.
-        real_window = U.CLASS != "ULoaderMainWindow" and U.user32.FindWindowW("ULoaderMainWindow", None)
-        if real_window:
+        if U.real_window():
             print("  SKIP  clipboard watch: a real U-loader window is open and would see the test links")
         else:
+            clip_saved = U.get_clipboard()
             link = base + "/files/new-release-2.1.zip"
             U.set_clipboard(link)
             dlg = U.find_dialog(p.pid, "Add download", 5)

@@ -4,6 +4,7 @@
  */
 #include "uloader.h"
 #include <shlobj.h>
+#include <bcrypt.h>
 #include <time.h>
 
 volatile LONG g_abort = 0;
@@ -1081,6 +1082,95 @@ int64_t file_size(const char *p)
     free(w);
     if (!ok || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return -1;
     return ((int64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+}
+
+int file_sha256(const char *p, char hex[65])
+{
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE h = NULL;
+    unsigned char out[32], *buf = NULL;
+    int rc = -1;
+    hex[0] = 0;
+    wchar_t *w = wpath(p);
+    HANDLE f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    free(w);
+    if (f == INVALID_HANDLE_VALUE) return -1;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0)) ||
+        !BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0))) goto done;
+    const DWORD cap = 1 << 20;
+    buf = xmalloc(cap);
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(f, buf, cap, &n, NULL)) goto done;
+        if (n == 0) break;
+        if (!BCRYPT_SUCCESS(BCryptHashData(h, buf, n, 0))) goto done;
+    }
+    if (!BCRYPT_SUCCESS(BCryptFinishHash(h, out, sizeof out, 0))) goto done;
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", out[i]);
+    rc = 0;
+done:
+    if (h) BCryptDestroyHash(h);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    free(buf);
+    CloseHandle(f);
+    return rc;
+}
+
+/* The address Windows may remember with the file ("Zone.Identifier"):
+   without user name, password, query and fragment - they can hold secrets. */
+static wchar_t *scan_source(const char *url)
+{
+    if (!url || (!str_istarts(url, "http://") && !str_istarts(url, "https://") && !str_istarts(url, "ftp://")))
+        return u8_to_w("about:internet");
+    const char *host = strstr(url, "://") + 3;
+    size_t auth = strcspn(host, "/?#");
+    const char *start = host;
+    for (size_t i = 0; i < auth; i++) if (host[i] == '@') start = host + i + 1;
+    char *s = xasprintf("%.*s%.*s", (int)(host - url), url, (int)strcspn(start, "?#"), start);
+    wchar_t *w = u8_to_w(s);
+    free(s);
+    return w;
+}
+
+int file_scan(const char *path, const char *url, char *err, size_t errlen)
+{
+    static const GUID clsid = { 0x4125dd96, 0xe03a, 0x4103, { 0x8f, 0x70, 0xe0, 0x59, 0x7d, 0x80, 0x3b, 0x9c } };
+    static const GUID iid   = { 0x73db1241, 0x1e85, 0x4581, { 0x8e, 0x4f, 0xa8, 0x1e, 0x1d, 0x0f, 0x8c, 0x57 } };
+    /* U-loader's own ID for this check */
+    static const GUID self  = { 0x9d0c6a41, 0x52b7, 0x4e0e, { 0x9a, 0x3b, 0x61, 0xf4, 0x0c, 0x7e, 0x2d, 0x85 } };
+    err[0] = 0;
+    if (!file_exists(path)) return 0;
+    wchar_t *rel = u8_to_w(path), full[MAX_PATH];
+    DWORD n = GetFullPathNameW(rel, MAX_PATH, full, NULL);
+    free(rel);
+    if (!n || n >= MAX_PATH) return 0;                /* the Windows check takes no longer paths */
+
+    int rc = 0;
+    HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IAttachmentExecute *ae = NULL;
+    if (SUCCEEDED(CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &iid, (void **)&ae)) && ae) {
+        wchar_t *src = scan_source(url);
+        ae->lpVtbl->SetClientGuid(ae, &self);
+        HRESULT hr = ae->lpVtbl->SetLocalPath(ae, full);
+        if (SUCCEEDED(hr)) hr = ae->lpVtbl->SetSource(ae, src);
+        if (SUCCEEDED(hr)) {
+            hr = ae->lpVtbl->Save(ae);                /* waits for the antivirus */
+            /* Only a clear "no" counts. Any other failure (no antivirus, a
+               drive without streams) must not cost the user the file. */
+            if (hr == HRESULT_FROM_WIN32(ERROR_VIRUS_INFECTED) || hr == HRESULT_FROM_WIN32(ERROR_VIRUS_DELETED) ||
+                (FAILED(hr) && !file_exists(path))) {
+                snprintf(err, errlen, "the antivirus found a threat in this file");
+                rc = 1;
+            } else if (hr == (HRESULT)0x800C000E) {   /* INET_E_SECURITY_PROBLEM */
+                snprintf(err, errlen, "Windows' security settings on this computer block this file");
+                rc = 1;
+            }
+        }
+        free(src);
+        ae->lpVtbl->Release(ae);
+    }
+    if (SUCCEEDED(ci)) CoUninitialize();
+    return rc;
 }
 
 /* Which version of the server's file a finished download is, kept in a

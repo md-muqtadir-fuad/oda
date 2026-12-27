@@ -4,7 +4,8 @@
 // * Captures browser downloads of chosen file types. The browser
 //   copy is only paused while U-loader checks it can get the file; if it
 //   can't (login walls, 403s, U-loader not installed) the browser resumes
-//   its own download, so nothing is ever lost.
+//   its own download, so nothing is ever lost. Alt+click, a list of sites
+//   and a 10-minute pause leave downloads to the browser (#18).
 // * Watches network traffic for videos and streams playing in each tab and
 //   lists them in the popup (badge shows how many were found).
 //
@@ -12,12 +13,15 @@
 // Cookies only ever go to that local program, never anywhere else.
 // Incognito tabs are never recorded or captured.
 
+importScripts("sites.js");
+
 const HOST = "com.uloader.host";
 
 const DEFAULTS = {
   capture: true,
   connections: 8,
   quality: 0,
+  skipSites: "",
   exts: "zip rar 7z gz bz2 xz tar iso img exe msi apk dmg pkg deb rpm " +
         "mp4 mkv avi mov wmv flv webm m4v 3gp mp3 m4a flac wav aac ogg opus " +
         "pdf epub torrent bin",
@@ -167,13 +171,37 @@ async function tryCall(fn) {
   try { await fn(); return true; } catch (e) { return false; }
 }
 
+// Alt+click (altclick.js): the browser keeps the next download. The clicked
+// link itself may take a while to answer; any other download (a button, a
+// link that leads to the file) only counts right after the click.
+const SKIP_LINK_MS = 60 * 1000, SKIP_ANY_MS = 8 * 1000;
+const noHash = (u) => String(u || "").replace(/#.*$/, "");
+
+function noteSkip(url) {
+  return chrome.storage.session.set({ skipNext: { url: validUrl(url) ? noHash(url) : "", at: Date.now() } });
+}
+
+async function takeSkip(item) {
+  const { skipNext } = await chrome.storage.session.get("skipNext");
+  if (!skipNext) return false;
+  const age = Date.now() - skipNext.at;
+  const same = skipNext.url && (skipNext.url === noHash(item.url) || skipNext.url === noHash(item.finalUrl));
+  if (age > (same ? SKIP_LINK_MS : SKIP_ANY_MS)) return false;
+  await chrome.storage.session.remove("skipNext");           // one download only
+  return true;
+}
+
 async function maybeCapture(item) {
   const s = await getSettings();
   if (!s.capture) return false;
-  const url = item.finalUrl || item.url || "";
-  if (!/^(https?|ftp):/i.test(url)) return false;          // blob:, data:, file: stay in the browser
   if (item.byExtensionId) return false;                     // started by an extension
   if (item.incognito) return false;                          // never leak private sessions
+  if (await takeSkip(item)) return false;                    // Alt+click
+  const { pauseUntil } = await chrome.storage.session.get({ pauseUntil: 0 });
+  if (Date.now() < pauseUntil) return false;                 // "Don't catch for 10 minutes"
+  const url = item.finalUrl || item.url || "";
+  if (!/^(https?|ftp):/i.test(url)) return false;          // blob:, data:, file: stay in the browser
+  if ([item.referrer, item.url, url].some((u) => siteListed(u, s.skipSites))) return false;
   const name = (item.filename || "").split(/[\\/]/).pop();
   const wanted = new Set(String(s.exts).toLowerCase().split(/[\s,;.]+/).filter(Boolean));
   let pathExt = "";
@@ -330,6 +358,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           reply(await sendToUloader({ url: j.url, referer: j.referer, mode: j.mode, quality: j.quality }));
         } else if (msg.type === "qualities") {
           reply(await qualitiesFor(sender.tab.url));     // only the page the button is on
+        } else if (msg.type === "skip-next") {
+          await noteSkip(msg.url);
+          reply({ ok: true });
         } else if (msg.type === "media-here") {
           reply(await mediaFor(sender.tab.id));
         } else {

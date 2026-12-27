@@ -1,9 +1,10 @@
 """U-loader's own update in the window (#11), against a fake GitHub release on a local server.
 
   1. nothing newer: "Check for updates" says so
-  2. a newer release: U-loader asks; Yes downloads the setup in the background, checks its size,
-     runs it silently with /RESTARTAPP and closes itself (the setup replaces it)
-  3. a setup whose size is not the announced one is never run
+  2. a newer release: U-loader asks; Yes downloads the setup in the background, checks its size
+     and SHA-256, runs it silently with /RESTARTAPP and closes itself (the setup replaces it)
+  3. a setup whose size or SHA-256 is not the announced one is never run; without an announced
+     SHA-256 U-loader only offers the download page
 
 The "setup" is tests/tools/fakesetup.c: it installs nothing, it only records how it was started.
 Run like the other window tests: a test build (ULOADER_TEST_CLASS) in tests/gui/build/.
@@ -119,15 +120,32 @@ def main():
         ok("the setup runs silently and starts U-loader again",
            "/VERYSILENT" in cmd and "/RESTARTAPP" in cmd and "/TRAY" not in cmd, cmd.strip())
 
-        # 3. the downloaded setup is not the announced size: never run
-        os.remove(LOG)
-        p, main = start("/release/9.9.9?setup=fakesetup.exe&size=%d" % (size + 1))
+        # 3. the downloaded setup is not the announced one: never run, also not at exit
+        if os.path.exists(LOG):
+            os.remove(LOG)
+        setup = os.path.join(tempfile.gettempdir(), "U-loader-update", "U-loader-Setup-9.9.9.exe")
+        for what, query in (("of the wrong size", "size=%d" % (size + 1)),
+                            ("with the wrong SHA-256", "size=%d&sha=bad" % size)):
+            p, main = start("/release/9.9.9?setup=fakesetup.exe&" + query)
+            U.command(main, "CHECKUPDATE")
+            dlg = U.find_dialog(p.pid, "U-loader update", 20)
+            asked = bool(dlg) and "installs itself" in message_text(dlg)
+            if dlg:
+                click_button(dlg, "Yes")
+            time.sleep(6)
+            ok("a setup %s is not run" % what, asked and not os.path.exists(LOG) and p.poll() is None)
+            ok("... and is deleted", asked and not os.path.exists(setup))
+            U.command(main, "EXIT")
+            p.wait(15)
+            time.sleep(1)
+            ok("... also not when U-loader closes", asked and not os.path.exists(LOG))
+        p, main = start("/release/9.9.9?setup=fakesetup.exe&size=%d&sha=none" % size)
         U.command(main, "CHECKUPDATE")
         dlg = U.find_dialog(p.pid, "U-loader update", 20)
+        ok("no SHA-256 announced: only the download page is offered",
+           dlg and "download page" in message_text(dlg), repr(dlg and message_text(dlg)))
         if dlg:
-            click_button(dlg, "Yes")
-        time.sleep(6)
-        ok("a setup of the wrong size is not run", not os.path.exists(LOG) and p.poll() is None)
+            click_button(dlg, "No")
         U.command(main, "EXIT")
         p.wait(15)
     finally:

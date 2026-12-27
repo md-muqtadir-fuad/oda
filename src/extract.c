@@ -463,6 +463,7 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
                         task_set_file(t, path_basename(final), final);
                         t->done = t->total = file_size(final);
                         tlog(t, LOG_OK, "Saved: %s", final);
+                        rc = task_scan(t, cfg, final, it->urls[0]);
                     } else {
                         tlog(t, LOG_ERR, "ffmpeg could not merge the streams; kept the separate files.");
                         rc = task_aborted(t) ? 2 : 1;

@@ -577,6 +577,39 @@ def update_check_against_github():
     check(rc == 0 and "9.9.9 is available" in out and "setup:" not in out, "foreign setup link: %d\n%s" % (rc, out))
 
 
+def zone_of(path):
+    """The mark Windows keeps with a downloaded file ("" = none)."""
+    try:
+        with open(path + ":Zone.Identifier", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+@test
+def finished_files_get_the_attachment_check():
+    """Windows' attachment check (antivirus + "from the internet" mark) runs on finished files;
+    the address kept with the file has no password or query in it."""
+    d = outdir("scan")
+    open(os.path.join(d, "probe"), "w").close()
+    try:
+        with open(os.path.join(d, "probe:x"), "w"):
+            pass
+    except OSError:
+        return "skipped (no NTFS streams here)"
+    url = "http://user:hunter2@127.0.0.1:%d/r/three.bin?token=SECRET" % PORT
+    rc, out, _ = run(["-d", d, "-o", "three.bin", url])
+    check(rc == 0, "failed:\n" + out)
+    same(os.path.join(d, "three.bin"), F3)
+    z = zone_of(os.path.join(d, "three.bin"))
+    check("ZoneId=3" in z, "no internet mark: %r" % z)
+    check("SECRET" not in z and "hunter2" not in z, "the mark leaks a secret: %r" % z)
+    # and the "already downloaded" check still knows the file
+    rc, out, _ = run(["-d", d, "-o", "three.bin", url])
+    check(rc == 0 and os.listdir(d).count("three.bin") == 1 and not os.path.exists(os.path.join(d, "three (1).bin")),
+          "downloaded again:\n" + out)
+
+
 @test
 def categories_sort_by_type():
     """--categories: a video into Video\\, a document into Documents\\, an unknown type into

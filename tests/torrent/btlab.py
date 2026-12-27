@@ -458,7 +458,10 @@ def serve(cfg):
             json.dump([{'port': s.port, 'mode': s.mode, 'sent': s.sent, 'corrupted': s.corrupted,
                         'conns': s.conns, 'md_served': s.md_served, 'leech_ok': s.leech_ok, 'leech_bad': s.leech_bad,
                         'unchoked_us': s.unchoked_us} for s in seeders], open(tmp, 'w'))
-            os.replace(tmp, stats)
+            try:
+                os.replace(tmp, stats)
+            except PermissionError:
+                pass                      # someone is reading it right now: next second again
 
 # ---------------------------------------------------------------- verification
 def verify(torrent, out_dir, data_root):

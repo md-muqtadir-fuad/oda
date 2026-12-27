@@ -6,6 +6,7 @@ const DEFAULTS = {
   capture: true,
   connections: 8,
   quality: 0,
+  skipSites: "",
   exts: "zip rar 7z gz bz2 xz tar iso img exe msi apk dmg pkg deb rpm " +
         "mp4 mkv avi mov wmv flv webm m4v 3gp mp3 m4a flac wav aac ogg opus " +
         "pdf epub torrent bin",
@@ -107,6 +108,7 @@ async function loadSettings() {
   $("tagger").checked = !!s.tagger;
   $("capture").checked = !!s.capture;
   $("exts").value = s.exts;
+  $("skipSites").value = s.skipSites;
   $("connections").value = String(s.connections);
   $("quality").value = String(s.quality);
   $("pageQuality").value = String(s.quality);       // this download starts at the default quality
@@ -117,9 +119,45 @@ function saveSettings() {
     tagger: $("tagger").checked,
     capture: $("capture").checked,
     exts: $("exts").value.trim() || DEFAULTS.exts,
+    skipSites: $("skipSites").value.trim(),
     connections: Number($("connections").value) || 8,
     quality: Number($("quality").value) || 0,      // 0 best, a height, or -1 audio only
   });
+}
+
+// ---- leaving downloads to the browser (#18) ---------------------------------
+const PAUSE_MS = 10 * 60 * 1000;
+let site = "";                                    // this tab's site, without "www."
+
+async function showCatching() {
+  const { pauseUntil } = await chrome.storage.session.get({ pauseUntil: 0 });
+  const paused = Date.now() < pauseUntil;
+  $("catching").hidden = !$("capture").checked;
+  $("pause").textContent = paused ? "Catch downloads again" : "Don't catch for 10 minutes";
+  $("pause").dataset.paused = paused ? "1" : "";
+  if (paused) {
+    const at = new Date(pauseUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    $("catchNote").textContent = "The browser keeps all downloads until " + at + ".";
+  } else {
+    const key = document.createElement("kbd");
+    key.textContent = "Alt";
+    $("catchNote").replaceChildren("Hold ", key, " while clicking to keep one download in the browser.");
+  }
+  const b = $("site"), list = $("skipSites").value;
+  b.hidden = !site;
+  if (!site) return;
+  const own = siteList(list).includes(site), listed = siteListed("http://" + site, list);
+  b.textContent = own ? "Catch from " + site + " again" : listed ? "Not caught from " + site : "Don't catch from " + site;
+  b.title = listed && !own ? "Another entry in Settings covers this site" : b.textContent;
+  b.disabled = listed && !own;
+}
+
+function toggleSite() {
+  const words = $("skipSites").value.split(/[\s,;]+/).filter(Boolean);
+  const rest = words.filter((w) => siteList(w)[0] !== site);
+  $("skipSites").value = (rest.length < words.length ? rest : [...words, site]).join(" ");
+  saveSettings();
+  showCatching();
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -145,18 +183,27 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!r || !r.ok) say((r && r.error) || "U-loader is not reachable", false);
   });
 
-  for (const id of ["tagger", "capture", "exts", "connections", "quality"]) $(id).addEventListener("change", saveSettings);
+  if (pageOk) site = siteOf(tab.url).replace(/^www\./, "");
+  $("pause").addEventListener("click", async () => {
+    await chrome.storage.session.set({ pauseUntil: $("pause").dataset.paused ? 0 : Date.now() + PAUSE_MS });
+    showCatching();
+  });
+  $("site").addEventListener("click", toggleSite);
+
+  for (const id of ["tagger", "capture", "exts", "skipSites", "connections", "quality"])
+    $(id).addEventListener("change", () => { saveSettings(); showCatching(); });
   // the popup closes without a "change" (blur) on the text box: save while typing
   let extsTimer = 0;
-  $("exts").addEventListener("input", () => {
+  for (const id of ["exts", "skipSites"]) $(id).addEventListener("input", () => {
     clearTimeout(extsTimer);
-    extsTimer = setTimeout(saveSettings, 300);
+    extsTimer = setTimeout(() => { saveSettings(); showCatching(); }, 300);
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") { clearTimeout(extsTimer); saveSettings(); }
   });
 
   await loadSettings();
+  showCatching();
   checkConnection();
   showMedia();
   if (pageOk) pageQualities(tab.url);

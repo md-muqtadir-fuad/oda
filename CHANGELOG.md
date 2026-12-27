@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Leave a download to the browser** ([#18](https://github.com/md-muqtadir-fuad/uloader/issues/18)):
+  hold *Alt* while clicking and the browser keeps that one download. The extension popup can also stop
+  catching for 10 minutes, or never catch from the site you are on; the list of sites is in the popup's
+  settings and accepts wildcards (`*.example.com`).
+- **Antivirus check** ([#23](https://github.com/md-muqtadir-fuad/uloader/issues/23)): every finished file
+  goes through Windows' attachment check, so the installed antivirus scans it and it gets the "downloaded
+  from the internet" mark, as files from a browser do. Windows may therefore ask before it opens a
+  downloaded program. The address kept with the file has no password or query in it.
+
+### Changed
+- **Safer updates** ([#23](https://github.com/md-muqtadir-fuad/uloader/issues/23)): U-loader runs a
+  downloaded setup only if its SHA-256 is the one GitHub lists for the release. Without one it opens the
+  download page instead.
+
 ## 1.3.0 (2026-11-22)
 
 ### New

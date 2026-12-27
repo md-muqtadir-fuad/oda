@@ -588,9 +588,19 @@ static unsigned __stdcall watch_abort(void *arg)
     return 0;
 }
 
+int task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *url)
+{
+    if (!cfg->scan) return 0;
+    char err[200];
+    if (file_scan(path, url, err, sizeof err) == 0) return 0;
+    tlog(t, LOG_ERR, "%s: %s%s", path_basename(path), err, file_exists(path) ? "" : " - it was removed");
+    return 1;
+}
+
 /* ------------------------------------------------------------------ */
 int task_run(ul_task *t, ul_config *cfg)
 {
+    cfg->scan = 1;            /* the user's downloads; not U-loader's own (updates, yt-dlp) */
     /* The caller clears t->abort before it starts this thread. Clearing it
        here again would lose a Pause / Delete / Exit clicked in between.
        The GUI already marks the task "running", so earlier progress - not
@@ -842,6 +852,7 @@ int release_check(ul_release *rel, char *err, size_t errlen)
                 char *name = json_str(json_find(obj, "name"));
                 char *url = json_str(json_find(obj, "browser_download_url"));
                 char *size = json_str(json_find(obj, "size"));
+                char *digest = json_str(json_find(obj, "digest"));      /* "sha256:<64 hex digits>" */
                 /* only from this project's own release downloads (a local
                    server in the tests) */
                 int ok = name && url && str_istarts(name, "U-loader-Setup") && str_iends(name, ".exe") &&
@@ -851,8 +862,13 @@ int release_check(ul_release *rel, char *err, size_t errlen)
                     snprintf(rel->setup_url, sizeof rel->setup_url, "%s", url);
                     snprintf(rel->setup_name, sizeof rel->setup_name, "%s", name);
                     rel->setup_size = size ? _strtoi64(size, NULL, 10) : -1;
+                    if (digest && str_istarts(digest, "sha256:") && strlen(digest) == 7 + 64 &&
+                        strspn(digest + 7, "0123456789abcdefABCDEF") == 64) {
+                        snprintf(rel->setup_sha256, sizeof rel->setup_sha256, "%s", digest + 7);
+                        _strlwr(rel->setup_sha256);
+                    }
                 }
-                free(name); free(url); free(size);
+                free(name); free(url); free(size); free(digest);
                 p = json_skip(obj);
                 if (!p) break;
                 p = json_skip_ws(p);

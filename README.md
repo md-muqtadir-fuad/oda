@@ -19,6 +19,7 @@
 - HLS streams (`.m3u8`), FTP, magnet links and `.torrent` files
 - Sorts files into folders by type: Video, Music, Documents, Compressed, Programs, Pictures
 - One speed limit for all downloads, switched on and off from the toolbar
+- Has the installed antivirus check every finished file
 - Keeps itself and yt-dlp up to date (asks before updating U-loader)
 - Window, command line and tray icon; no runtime needed (about 450 KB)
 
@@ -50,8 +51,8 @@ Settings and the download list are stored in `%APPDATA%\U-loader`.
 
 **Updates.** Once a day U-loader checks GitHub for a new version (one small
 request to `api.github.com`). If there is one, it asks; on **Yes** it
-downloads and installs in the background when no download is running, then
-starts again. yt-dlp is kept up to date without asking. Turn this off in
+downloads the setup, checks its SHA-256, and installs it in the background when
+no download is running, then starts again. yt-dlp is kept up to date without asking. Turn this off in
 **Settings**, or check now from the tray menu.
 
 ### Browser extension
@@ -69,6 +70,9 @@ Then:
   allows the browser (for example, it answers *403 Forbidden*), the browser keeps
   the download.
 - Right-click a link, video or page → **Download with U-loader**.
+- To keep a download in the browser, hold **Alt** while clicking it. The popup can
+  also stop catching for 10 minutes or never catch from a site (`example.com`
+  covers everything below it, too; `*` stands for any text).
 
 If another download manager is installed, turn off its browser integration, or it takes the downloads first.
 
@@ -108,6 +112,7 @@ uloader -i links.txt --categories
 | Video sites fail or show low qualities | yt-dlp updates itself daily; to force it: **Settings → Install / update yt-dlp**. Install Deno (`winget install DenoLand.Deno`) |
 | Video and audio saved separately | Install FFmpeg (`winget install Gyan.FFmpeg`) |
 | Browser downloads are not caught | The popup must say *connected* (run `uloader --install`); check the file type list; turn off other download managers' browser integration |
+| Windows asks before opening a downloaded program | Normal for files from the internet; if you trust it: right-click the file → **Properties → Unblock** |
 | Files go into `Video\`, `Music\`, ... | Turn off **Sort into folders by type** in Settings |
 
 Not supported: FTPS, DRM-protected video (Netflix, Spotify, ...), seeding torrents.

@@ -89,12 +89,16 @@ button.ghost { background: transparent; }
   border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
   background: var(--bg);
 }
+.catching .row button { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.catching .empty { margin-top: 6px; }
+kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; background: var(--card); }
 .msg { min-height: 18px; margin: 8px 0 4px; font-size: 12px; }
 .msg.ok { color: var(--ok); }
 .msg.bad { color: var(--bad); }
 details { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px; }
 summary { cursor: pointer; color: var(--muted); }
 .check { display: flex; gap: 6px; align-items: center; margin: 8px 0 6px; }
+.field { display: block; margin: 8px 0 4px; }
 textarea {
   width: 100%; resize: vertical;
   border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;

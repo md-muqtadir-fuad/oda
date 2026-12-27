@@ -3975,7 +3975,17 @@ static int bt_main(bt *b)
         if (b->hashfails) tlog(t, LOG_DIM, "  %d corrupt piece%s were discarded and downloaded again%s",
                                b->hashfails, b->hashfails == 1 ? "" : "s", b->banned ? "; bad peers were banned" : "");
         tlog(t, LOG_DIM, "  Saved to %s", b->target);
-        return 0;
+        /* the antivirus looks at every file; a pause only skips the rest */
+        int bad = 0;
+        if (got > 0) {
+            task_set_stage(t, "%s", "checking for viruses");
+            task_progress(t);
+            for (int i = 0; i < b->m.nfiles && !task_aborted(t); i++)
+                if (!b->m.files[i].pad && b->m.files[i].len > 0)
+                    bad += task_scan(t, b->cfg, b->m.files[i].path, NULL);
+            task_set_stage(t, "%s", "");
+        }
+        return bad ? 1 : 0;
     }
     if (b->have_meta) {
         meta_close_files(&b->m);

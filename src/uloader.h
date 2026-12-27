@@ -73,6 +73,7 @@ typedef struct {
     int     force_ytdlp;      /* always use the site extractor          */
     int     max_height;       /* video quality cap (e.g. 720), 0 = best, UL_AUDIO_ONLY */
     int     by_category;      /* save into out_dir\<Category>\ by file type */
+    int     scan;             /* have the antivirus check finished files (task_run sets it) */
     char   *out_name;         /* -o: output file name                   */
     char   *out_dir;          /* -d: output folder                      */
     char   *user_agent;
@@ -249,10 +250,18 @@ char   *path_dirname(const char *p);
 int     file_exists(const char *p);
 int     dir_exists(const char *p);
 int64_t file_size(const char *p);
+int     file_sha256(const char *p, char hex[65]);   /* lower-case hex; 0 ok, -1 cannot read */
 int     file_delete(const char *p);
 /* which server version a finished file is (hidden NTFS stream; dates untouched) */
 void    file_meta_write(const char *p, const char *etag, const char *lastmod);
 int     file_meta_matches(const char *p, const char *etag, const char *lastmod); /* 1 / 0 / -1 unknown */
+/* Windows' attachment check for a finished download from `url` (NULL = not from a
+   web address): the installed antivirus scans it and it gets the "downloaded from the
+   internet" mark. 0 = fine (or it could not be checked), 1 = removed or refused:
+   err says why. */
+int     file_scan(const char *path, const char *url, char *err, size_t errlen);
+/* file_scan for a download, when its cfg->scan is on; logs a refusal */
+int     task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *url);
 int     file_rename(const char *from, const char *to);
 int     dir_create(const char *p);
 int     dir_remove(const char *p);
@@ -391,6 +400,7 @@ typedef struct {
     char    setup_url[1024];     /* the setup attached to it, "" = none */
     char    setup_name[128];
     int64_t setup_size;          /* bytes, -1 = unknown */
+    char    setup_sha256[65];    /* lower-case hex, "" = not announced */
 } ul_release;
 int version_newer(const char *a, const char *b);   /* 1 if version a is newer than b */
 /* 1 = a newer version is out, 0 = this is the latest, -1 = could not tell (err) */

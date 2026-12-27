@@ -108,6 +108,11 @@ def wait_for(pred, timeout, step=0.2, what="condition"):
     raise TimeoutError("timed out after %.0fs waiting for %s" % (timeout, what))
 
 
+def real_window():
+    """The user's own U-loader window: it may watch the clipboard, so a test must leave that alone."""
+    return CLASS != "ULoaderMainWindow" and user32.FindWindowW("ULoaderMainWindow", None)
+
+
 def find_main(timeout=10):
     return wait_for(lambda: user32.FindWindowW(CLASS, None), timeout, what="main window")
 

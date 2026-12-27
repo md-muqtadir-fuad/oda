@@ -42,13 +42,24 @@
     </form>
   </section>
 
+  <section id="catching" class="catching">
+    <div class="row">
+      <button id="pause" class="ghost" type="button">Don't catch for 10 minutes</button>
+      <button id="site" class="ghost" type="button" hidden></button>
+    </div>
+    <p id="catchNote" class="empty">Hold <kbd>Alt</kbd> while clicking to keep one download in the browser.</p>
+  </section>
+
   <p id="msg" class="msg" role="status" aria-live="polite"></p>
 
   <details>
     <summary>Settings</summary>
     <label class="check"><input id="tagger" type="checkbox"> Show a download button on videos</label>
     <label class="check"><input id="capture" type="checkbox"> Take over browser downloads of these file types</label>
-    <textarea id="exts" rows="3" spellcheck="false"></textarea>
+    <textarea id="exts" rows="3" spellcheck="false" aria-label="File types to take over"></textarea>
+    <label class="field" for="skipSites">Never catch from these sites</label>
+    <textarea id="skipSites" rows="2" spellcheck="false" placeholder="example.com  *.example.org"
+              title="One site also covers everything below it. * stands for any text."></textarea>
     <div class="grid">
       <label>Connections
         <select id="connections">
@@ -69,6 +80,7 @@
     <button id="openApp" class="ghost" type="button">Open U-loader</button>
     <span id="version"></span>
   </footer>
+  <script src="sites.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

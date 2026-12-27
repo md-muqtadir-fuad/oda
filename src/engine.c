@@ -850,7 +850,7 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
             tlog(t, LOG_OK, "  Done: %s in %.1fs (avg %s/s)", fmt_size(c->total, a, sizeof a), elapsed,
                  fmt_size((int64_t)(elapsed > 0 ? (double)c->sess_bytes / elapsed : 0), b, sizeof b));
             tlog(t, LOG_DIM, "  Saved to %s", job->path);
-            rc = 0;
+            rc = task_scan(t, cfg, job->path, job->url);
         }
     } else {
         con_progress_end();

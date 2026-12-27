@@ -812,6 +812,7 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
     t->done = t->total = sz;
     task_set_file(t, path_basename(dest), dest);
     tlog(t, LOG_OK, "  Done: %s in %.1fs", fmt_size(sz, a, sizeof a), now_sec() - t0);
+    if (task_scan(t, cfg, dest, url)) goto done;
     *out_path = dest;
     dest = NULL;
     rc = 0;
@@ -1008,6 +1009,7 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
                     file_delete(aout);
                     t->done = t->total = file_size(target);
                     tlog(t, LOG_DIM, "  Saved to %s", target);
+                    rc = task_scan(t, cfg, target, url);
                 } else if (task_aborted(t)) {
                     tlog(t, LOG_WARN, "paused - start it again to finish merging.");
                     rc = 2;

@@ -24,6 +24,7 @@ Paths (FILE is a file name inside ROOTDIR):
   /status/CODE       answers with that status code
   /lie/FILE          claims a Content-Length 1000 bytes larger than the file
 """
+import hashlib
 import json
 import os
 import random
@@ -163,17 +164,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("http://localhost:%d/r/%s" % (PORT, parts[1]))
         if head == "release" and len(parts) == 2:
             # GitHub's "latest release" answer for version parts[1] (?evil=1: a setup link elsewhere)
-            # (?setup=FILE&size=N: the setup is ROOT/FILE of that size)
+            # (?setup=FILE&size=N: the setup is ROOT/FILE of that size; its SHA-256 is
+            # announced as GitHub does, ?sha=bad: a wrong one, ?sha=none: none)
             ver = parts[1]
             sname = q.get("setup", ["three.bin"])[0]
             setup = ("https://evil.example/U-loader-Setup-%s.exe" % ver if q.get("evil")
                      else "http://127.0.0.1:%d/r/%s" % (PORT, sname))
             ssize = int(q.get("size", ["3000007"])[0])
+            sha = q.get("sha", ["good"])[0]
+            extra = {"digest": "sha256:" + "0" * 64} if sha == "bad" else {}
+            if sha == "good" and os.path.isfile(fpath(sname)):
+                with open(fpath(sname), "rb") as f:
+                    extra = {"digest": "sha256:" + hashlib.sha256(f.read()).hexdigest()}
             body = json.dumps({
                 "tag_name": "v" + ver, "html_url": "http://127.0.0.1:%d/page" % PORT,
                 "author": {"html_url": "https://github.com/someone"},
                 "assets": [{"name": "notes.txt", "browser_download_url": "http://127.0.0.1:%d/r/x" % PORT, "size": 1},
-                           {"name": "U-loader-Setup-%s.exe" % ver, "browser_download_url": setup, "size": ssize}],
+                           {"name": "U-loader-Setup-%s.exe" % ver, "browser_download_url": setup, "size": ssize,
+                            **extra}],
             }).encode()
             return self.simple(200, body, ctype="application/json")
         if head == "release-bad":

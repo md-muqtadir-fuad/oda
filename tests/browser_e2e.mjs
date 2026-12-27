@@ -10,6 +10,8 @@
 //   4. a video playing in a page is detected (badge list)
 //   5. a normal browser download is taken over (U-loader says yes) ...
 //   6. ... and kept by the browser when U-loader refuses it (e.g. HTTP 403)
+//   7. downloads left to the browser (#18): Alt+click (one download only, real
+//      clicks only), a listed site, the 10-minute pause, and their popup controls
 // Every job goes to the extension's test sink (chrome.storage.local
 // __uloader_test_*): nothing ever reaches a real U-loader window, and the
 // browser saves into <out dir>, never the user's Downloads folder.
@@ -182,6 +184,102 @@ try {
     ok("the browser kept and finished its own download", kept);
   }
   ok("every job went to the test sink", (await jobsSent()).length >= 3);
+
+  // 7. left to the browser (#18). The capture handler is asked directly: did it take the file?
+  await ext.eval(`chrome.storage.local.set({ __uloader_test_reply: null, skipSites: "" }).then(() => true)`);
+  const link7 = base + "/r/three.bin";
+  const takes = async (over = {}) => {
+    const n = (await jobsSent()).length;
+    const item = { id: 987654321, url: link7, finalUrl: link7, filename: "three.bin", incognito: false,
+                   referrer: base + "/videopage/clip.mp4", ...over };
+    const took = await ext.eval(`maybeCapture(${JSON.stringify(item)})`);
+    const sent7 = (await jobsSent()).length - n;
+    if (took !== (sent7 === 1)) throw new Error(`took=${took} but ${sent7} jobs were sent`);
+    return took;
+  };
+  ok("caught without Alt", await takes());
+
+  const pgInfo = (await json("/json/list")).find((t) => t.id === tabTarget);
+  const page = await new CDP(pgInfo.webSocketDebuggerUrl).open();
+  await page.send("Page.navigate", { url: `${base}/videopage/clip.mp4` });
+  // a big link that does not start a real download when clicked
+  const linkReady = await waitFor(() => page.eval(`(() => {
+      if (document.readyState !== "complete" || !location.pathname.startsWith("/videopage")) return false;
+      const a = document.createElement("a");
+      a.href = ${JSON.stringify(link7)}; a.id = "skipme"; a.textContent = "file";
+      a.style.cssText = "position:fixed;left:0;top:0;width:300px;height:200px;z-index:99999;background:#fff";
+      a.addEventListener("click", (e) => e.preventDefault());
+      document.body.append(a);
+      return true; })()`), 10000);
+  ok("test page with a link", linkReady);
+  const click = async (modifiers) => {
+    for (const type of ["mousePressed", "mouseReleased"])
+      await page.send("Input.dispatchMouseEvent", { type, x: 60, y: 60, button: "left", clickCount: 1, modifiers });
+    await sleep(500);
+  };
+  await click(1);                                              // 1 = Alt
+  ok("Alt+click: the browser keeps the download", !(await takes()));
+  ok("... only that one: the next is caught", await takes());
+  await click(0);
+  ok("a plain click does not skip", await takes());
+  await page.eval(`document.getElementById("skipme").dispatchEvent(new MouseEvent("click",
+      { altKey: true, bubbles: true, composed: true, cancelable: true })); true`);
+  await sleep(500);
+  ok("a page cannot fake Alt+click", await takes());
+  await click(1);
+  await ext.eval(`chrome.storage.session.get("skipNext").then(({ skipNext }) =>
+      chrome.storage.session.set({ skipNext: { ...skipNext, at: Date.now() - 20000 } })).then(() => true)`);
+  ok("20 s later another file is caught ...", await takes({ url: base + "/r/other.bin", finalUrl: base + "/r/other.bin" }));
+  ok("... but the clicked link is still skipped", !(await takes()));
+
+  const sites = await ext.eval(`[
+      siteListed("https://example.com/a", "example.com"), siteListed("https://dl.example.com/a", "example.com"),
+      siteListed("https://dl.example.com/a", "*.example.com"), siteListed("https://cdn7.example.org/", "x.y, cdn*.example.org"),
+      siteListed("https://EXAMPLE.com./a", "https://Example.com/page?x=1"), siteListed("https://münchen.de/", "münchen.de"),
+      siteListed("https://notexample.com/", "example.com"), siteListed("https://example.com.evil.net/", "example.com"),
+      siteListed("https://example.com/", "*.example.com"), siteListed("https://examplexcom/", "example.com"),
+      siteListed("https://example.com/", ""), siteListed("", "example.com")].map(Number).join("")`);
+  ok("site patterns", sites === "111111000000", sites);
+  const set = (v) => ext.eval(`chrome.storage.local.set({ skipSites: ${JSON.stringify(v)} }).then(() => true)`);
+  await set("127.0.0.1");
+  ok("a listed site is not caught", !(await takes()));
+  ok("... nor its files on another server",
+     !(await takes({ url: "https://cdn.example/a.zip", finalUrl: "https://cdn.example/a.zip" })));
+  await set("other.example");
+  ok("other sites still are", await takes());
+
+  // the popup, opened as a page that believes the test page is the active tab
+  await set("");
+  const pop = (await browserWs.send("Target.createTarget", { url: "about:blank" })).result.targetId;
+  const popInfo = await waitFor(async () => (await json("/json/list")).find((t) => t.id === pop), 5000);
+  const popup = await new CDP(popInfo.webSocketDebuggerUrl).open();
+  await popup.send("Page.enable");
+  await popup.send("Page.addScriptToEvaluateOnNewDocument", { source: `if (window.chrome?.tabs)
+      chrome.tabs.query = async () => [{ id: 1, url: "https://www.example.com/files" }];` });
+  await popup.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 700, deviceScaleFactor: 2, mobile: false });
+  await popup.send("Page.navigate", { url: `chrome-extension://${EXT_ID}/popup.html` });
+  const text = (id) => popup.eval(`document.getElementById("${id}").textContent`);
+  const press = async (id) => { await popup.eval(`document.getElementById("${id}").click()`); await sleep(400); };
+  const shot = async (name) => {
+    const r = await popup.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(outDir, name), Buffer.from(r.result.data, "base64"));
+  };
+  ok("popup offers the site", await waitFor(async () => (await text("site")) === "Don't catch from example.com", 8000),
+     await text("site"));
+  await shot("popup.png");
+  await press("site");
+  const saved = await ext.eval(`chrome.storage.local.get("skipSites").then((x) => x.skipSites)`);
+  ok("its button lists the site", saved === "example.com" && (await text("site")) === "Catch from example.com again", saved);
+  await press("site");
+  ok("... and takes it off again", (await ext.eval(`chrome.storage.local.get("skipSites").then((x) => x.skipSites)`)) === "");
+  await press("pause");
+  ok("pause: nothing is caught", !(await takes()) && /until/.test(await text("catchNote")), await text("catchNote"));
+  await popup.eval(`document.querySelector("details").open = true`);
+  await shot("popup-settings.png");
+  await press("pause");
+  ok("... until catching is switched on again", await takes());
+  popup.close();
+  page.close();
   await ext.eval(`chrome.storage.local.set({ __uloader_test_sink: false, __uloader_test_reply: null }).then(() => true)`);
   browserWs.close();
   ext.close();

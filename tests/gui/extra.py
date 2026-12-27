@@ -119,35 +119,39 @@ def main():
         U.wait_for(lambda: U.item_count(main) == n0 - 1, 5, what="Del key")
         ok("Del key removes a finished download, file kept", os.path.exists(os.path.join(OUT, "done.bin")))
 
-        # Ctrl+V command: two links on the clipboard are added at once
-        saved_clip = U.get_clipboard()
-        U.set_clipboard("see %s/r/big.bin?p=1\r\nand %s/r/big.bin?p=2 thanks" % (base, base))
-        time.sleep(0.5)
-        ok("multi-line clipboard text does not pop up the Add dialog", not U.dialogs(p.pid))
-        n0 = U.item_count(main)
-        U.command(main, "PASTE")
-        U.wait_for(lambda: U.item_count(main) == n0 + 2, 5, what="pasted links")
-        ok("Paste links adds every link on the clipboard", True)
+        # The clipboard is shared: a real U-loader that watches it would pop up its own dialog
+        if U.real_window():
+            print("  SKIP  clipboard: a real U-loader window is open and would see the test links")
+        else:
+            # Ctrl+V command: two links on the clipboard are added at once
+            saved_clip = U.get_clipboard()
+            U.set_clipboard("see %s/r/big.bin?p=1\r\nand %s/r/big.bin?p=2 thanks" % (base, base))
+            time.sleep(0.5)
+            ok("multi-line clipboard text does not pop up the Add dialog", not U.dialogs(p.pid))
+            n0 = U.item_count(main)
+            U.command(main, "PASTE")
+            U.wait_for(lambda: U.item_count(main) == n0 + 2, 5, what="pasted links")
+            ok("Paste links adds every link on the clipboard", True)
 
-        # Ctrl+N command: the Add dialog is prefilled from the clipboard; OK adds them paused
-        U.command(main, "ADD")
-        ad = U.find_dialog(p.pid, "Add download", 5)
-        txt = U.dlg_text(ad, 1001)
-        ok("Add dialog prefilled with the clipboard links", txt.count("http://") == 2, repr(txt[:80]))
-        U.user32.SendMessageW(U.user32.GetDlgItem(ad, 1009), 0x00F5, 0, 0)    # BM_CLICK "Add paused"
-        n0 = U.item_count(main)
-        U.user32.PostMessageW(ad, U.WM_COMMAND, 1, 0)                         # IDOK
-        U.wait_for(lambda: U.item_count(main) == n0 + 2, 5, what="added from dialog")
-        def dialog_paused():
-            return [r for r in U.read_list(DATA) if r.get("state") == "paused" and "p=" in r.get("url", "")]
-        try:
-            U.wait_for(lambda: len(dialog_paused()) >= 2, 6, 0.5, what="paused entries saved")
-        except TimeoutError:
-            pass
-        paused = dialog_paused()
-        ok("Add dialog adds paused downloads when asked", len(paused) >= 2, "%d paused" % len(paused))
-        if saved_clip is not None:
-            U.set_clipboard(saved_clip)
+            # Ctrl+N command: the Add dialog is prefilled from the clipboard; OK adds them paused
+            U.command(main, "ADD")
+            ad = U.find_dialog(p.pid, "Add download", 5)
+            txt = U.dlg_text(ad, 1001)
+            ok("Add dialog prefilled with the clipboard links", txt.count("http://") == 2, repr(txt[:80]))
+            U.user32.SendMessageW(U.user32.GetDlgItem(ad, 1009), 0x00F5, 0, 0)    # BM_CLICK "Add paused"
+            n0 = U.item_count(main)
+            U.user32.PostMessageW(ad, U.WM_COMMAND, 1, 0)                         # IDOK
+            U.wait_for(lambda: U.item_count(main) == n0 + 2, 5, what="added from dialog")
+            def dialog_paused():
+                return [r for r in U.read_list(DATA) if r.get("state") == "paused" and "p=" in r.get("url", "")]
+            try:
+                U.wait_for(lambda: len(dialog_paused()) >= 2, 6, 0.5, what="paused entries saved")
+            except TimeoutError:
+                pass
+            paused = dialog_paused()
+            ok("Add dialog adds paused downloads when asked", len(paused) >= 2, "%d paused" % len(paused))
+            if saved_clip is not None:
+                U.set_clipboard(saved_clip)
 
         # settings: max simultaneous = 1, then two queued downloads -> one runs
         U.command(main, "SETTINGS")

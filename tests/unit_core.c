@@ -133,6 +133,15 @@ int main(void)
     CHECK(!version_newer("1.3.0", "1.3.0") && !version_newer("1.3.0", "1.3.0.1") && !version_newer("1.2.9", "1.3"),
           "not newer");
 
+    /* SHA-256 of a file (the update check), FIPS 180-2 example */
+    char hex[65];
+    FILE *hf = fopen_u8("unit_sha.tmp", "wb");
+    if (hf) { fputs("abc", hf); fclose(hf); }
+    CHECK(file_sha256("unit_sha.tmp", hex) == 0 &&
+          !strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "sha256(abc) = %s", hex);
+    file_delete("unit_sha.tmp");
+    CHECK(file_sha256("unit_sha.tmp", hex) == -1 && !hex[0], "no file, no hash");
+
     /* categories (#1) */
     CHECK(category_of("Movie.MKV") == CAT_VIDEO, "mkv is a video");
     CHECK(category_of("song.mp3") == CAT_MUSIC && category_of("a.pdf") == CAT_DOCUMENTS, "mp3 / pdf");

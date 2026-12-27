@@ -4232,11 +4232,22 @@ static int downloads_active(void)
     return 0;
 }
 
+static int setup_is_genuine(const char *path, const ul_release *rel)
+{
+    char hex[65];
+    if (!rel->setup_sha256[0] || (rel->setup_size >= 0 && file_size(path) != rel->setup_size)) return 0;
+    int ok = file_sha256(path, hex) == 0 && !strcmp(hex, rel->setup_sha256);
+    trace("update: SHA-256 of %s %s", path, ok ? "matches" : "does NOT match");
+    return ok;
+}
+
 /* run the downloaded setup silently; restart = start U-loader again after it */
 static void update_install(int restart)
 {
     if (g_upd_state != UPD_READY || !g_upd_setup) return;
     g_upd_state = UPD_NONE;
+    /* it may have waited in the temp folder for hours: check it again */
+    if (!setup_is_genuine(g_upd_setup, &g_upd_rel)) { file_delete(g_upd_setup); return; }
     wchar_t params[160];
     swprintf(params, 160, L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS%ls%ls",
              restart ? L" /RESTARTAPP" : L"", restart && !IsWindowVisible(g_hwnd) ? L" /TRAY" : L"");
@@ -4269,8 +4280,8 @@ static unsigned __stdcall update_download_thread(void *arg)
     if (s) http_session_free(s);
     task_free(t);
     cfg_free(cfg);
-    /* the file GitHub announced, complete - nothing else is run */
-    int ok = rc == 0 && file_exists(d->dest) && (d->rel.setup_size < 0 || file_size(d->dest) == d->rel.setup_size);
+    /* exactly the file GitHub announced (size and SHA-256) - nothing else is run */
+    int ok = rc == 0 && setup_is_genuine(d->dest, &d->rel);
     if (!ok) file_delete(d->dest);
     if (!PostMessageW(g_hwnd, WM_APP_UPDREADY, (WPARAM)ok, (LPARAM)d->dest)) free(d->dest);
     free(d);
@@ -4281,7 +4292,8 @@ static void update_ask(void)
 {
     g_upd_ask_pending = 0;
     if (g_upd_state != UPD_AVAILABLE || g_modal || g_exiting) return;
-    int self = installed_by_setup() && g_upd_rel.setup_url[0];
+    /* without a checksum to compare, the user gets the page instead */
+    int self = installed_by_setup() && g_upd_rel.setup_url[0] && g_upd_rel.setup_sha256[0];
     wchar_t msg[600];
     swprintf(msg, 600, self
              ? L"U-loader %hs is available (you have %hs).\n\nUpdate now? It downloads in the background and "
