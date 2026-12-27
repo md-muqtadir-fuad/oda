@@ -1,10 +1,10 @@
 /*
- * U-loader - command line front-end.
+ * Open Download Manager - command line front-end.
  *
- *   uloader [options] URL [URL...]
- *   uloader                 (interactive: paste links one after another)
+ *   odm [options] URL [URL...]
+ *   odm                 (interactive: paste links one after another)
  */
-#include "uloader.h"
+#include "odm.h"
 #include <shellapi.h>
 #include <errno.h>
 
@@ -13,9 +13,9 @@ static void usage(void)
     printf(
         UL_NAME " " UL_VERSION " - fast multi-connection downloader\n"
         "\n"
-        "Usage:  uloader [options] LINK [LINK...]\n"
-        "        uloader                       interactive mode (paste links)\n"
-        "        uloader-gui                   the U-loader window\n"
+        "Usage:  odm [options] LINK [LINK...]\n"
+        "        odm                       interactive mode (paste links)\n"
+        "        odm-gui                   the window\n"
         "\n"
         "LINK can be an http/https/ftp file, an HLS stream (.m3u8), a video page\n"
         "(YouTube, Facebook, TikTok, X, Vimeo... via yt-dlp), a magnet: link or a\n"
@@ -46,9 +46,9 @@ static void usage(void)
         "      --direct          treat the link as a plain file (skip site detection)\n"
         "      --ytdlp           force the site extractor for this link\n"
         "      --ytdlp-args \"..\"  extra yt-dlp arguments\n"
-        "      --get-ytdlp       install / update yt-dlp next to uloader.exe\n"
-        "      --check-update    is there a newer U-loader?\n"
-        "      --install         connect U-loader to Chrome / Edge / Brave\n"
+        "      --get-ytdlp       install / update yt-dlp next to odm.exe\n"
+        "      --check-update    is there a newer version?\n"
+        "      --install         connect it to Chrome / Edge / Brave\n"
         "      --uninstall       remove the browser connection\n"
         "  -h, --help            show this help\n"
         "  -v, --version         show the version\n"
@@ -289,12 +289,12 @@ int main(void)
             char err[300];
             int r = release_check(&rel, err, sizeof err);
             if (r > 0) {
-                ul_log(LOG_OK, "U-loader %s is available (you have %s): %s", rel.version, UL_VERSION,
-                       rel.page[0] ? rel.page : "https://github.com/md-muqtadir-fuad/uloader/releases");
+                ul_log(LOG_OK, "Open Download Manager %s is available (you have %s): %s", rel.version, UL_VERSION,
+                       rel.page[0] ? rel.page : "https://github.com/md-muqtadir-fuad/odm/releases");
                 if (rel.setup_url[0]) ul_log(LOG_DIM, "  setup: %s", rel.setup_url);
             } else if (r == 0) {
                 if (rel.version[0]) ul_log(LOG_OK, "You have the latest version (%s).", UL_VERSION);
-                else ul_log(LOG_OK, "No U-loader release has been published yet (you have %s).", UL_VERSION);
+                else ul_log(LOG_OK, "No Open Download Manager release has been published yet (you have %s).", UL_VERSION);
             } else {
                 ul_log(LOG_ERR, "Could not check for updates: %s", err);
             }
@@ -328,7 +328,7 @@ int main(void)
         else if (!strcmp(a, "--install"))    install = 0;
         else if (!strcmp(a, "--uninstall"))  install = 1;
         else if (!strcmp(a, "--job"))        set_str(&job, need_value(argc, argv, &i, eq, a));
-        else { ul_log(LOG_ERR, "unknown option %s (see uloader --help)", a); return 1; }
+        else { ul_log(LOG_ERR, "unknown option %s (see odm --help)", a); return 1; }
 #undef OPT
     }
     if (cfg.retries < 0) cfg.retries = 0;

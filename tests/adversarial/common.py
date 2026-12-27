@@ -1,4 +1,4 @@
-"""Shared helpers for the U-loader adversarial tests (python -I)."""
+"""Shared helpers for the Open Download Manager adversarial tests (python -I)."""
 import hashlib
 import os
 import random
@@ -12,15 +12,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ADV = os.path.dirname(HERE)
 SCRATCH = os.path.dirname(ADV)
 SNAP = os.path.join(SCRATCH, "review-v1")
-EXE = os.environ.get("ULOADER_EXE", os.path.join(SNAP, "uloader.exe"))
+EXE = os.environ.get("ODM_EXE", os.path.join(SNAP, "odm.exe"))
 RUNS = os.path.join(ADV, "runs")
-# every U-loader these tests start (also the native host) keeps its data here,
-# never in the real %APPDATA%\U-loader
-os.environ.setdefault("ULOADER_DATA", os.path.join(RUNS, "_data"))
+# every Open Download Manager these tests start (also the native host) keeps its data here,
+# never in the real %APPDATA%\Open Download Manager
+os.environ.setdefault("ODM_DATA", os.path.join(RUNS, "_data"))
 
 
 def ulvid(urls, ext="mp4", vext=None, aext=None, headers=None, aheaders=None, title="video", vid="id"):
-    """One line of U-loader's yt-dlp --print template (ULVID2): tab-separated
+    """One line of Open Download Manager's yt-dlp --print template (ULVID2): tab-separated
     JSON values; a missing value is NA, as yt-dlp prints it."""
     import json
 

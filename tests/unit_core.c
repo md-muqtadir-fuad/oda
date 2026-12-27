@@ -4,7 +4,7 @@
          src/extract.c src/torrent.c src/task.c -o unit_core.exe -lwinhttp -lbcrypt -lws2_32 -lshell32
          -lole32 -loleaut32 -luuid -ladvapi32
    Run: unit_core.exe   (exit code 0 = all passed) */
-#include "uloader.h"
+#include "odm.h"
 #include <process.h>
 
 static int fails, checks;

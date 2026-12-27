@@ -1,6 +1,6 @@
-r"""U-loader regression suite.
+r"""Open Download Manager regression suite.
 
-    python -I tests/run_tests.py [path\to\uloader.exe] [-k substring]
+    python -I tests/run_tests.py [path\to\odm.exe] [-k substring]
 
 Starts tests/server.py on a free port, runs the downloader against it in
 many good and bad situations, and checks the results byte for byte.
@@ -20,7 +20,7 @@ import time
 import traceback
 import urllib.parse
 
-# a failure report may quote U-loader's progress bar: never crash on a
+# a failure report may quote Open Download Manager's progress bar: never crash on a
 # console code page that cannot print it
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -30,7 +30,7 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-EXE = os.path.join(ROOT, "uloader.exe")
+EXE = os.path.join(ROOT, "odm.exe")
 ONLY = None
 args = sys.argv[1:]
 while args:
@@ -40,24 +40,24 @@ while args:
     else:
         EXE = os.path.abspath(a)
 
-WORK = tempfile.mkdtemp(prefix="uloader-tests-")
+WORK = tempfile.mkdtemp(prefix="odm-tests-")
 FIX = os.path.join(WORK, "fixture")
 LOG = os.path.join(WORK, "requests.log")
 os.makedirs(FIX)
 ENV = dict(os.environ)
-# U-loader writes into its data folder (the native host marks the extension as seen):
-# never the real %APPDATA%\U-loader
-ENV["ULOADER_DATA"] = os.path.join(WORK, "data")
+# Open Download Manager writes into its data folder (the native host marks the extension as seen):
+# never the real %APPDATA%\Open Download Manager
+ENV["ODM_DATA"] = os.path.join(WORK, "data")
 # keep the real yt-dlp / ffmpeg out of the way so results are predictable
 ENV["PATH"] = os.pathsep.join(p for p in ENV.get("PATH", "").split(os.pathsep)
                               if not os.path.isfile(os.path.join(p, "yt-dlp.exe")))
-# ... including the tools U-loader finds next to itself (the repo folder keeps
+# ... including the tools Open Download Manager finds next to itself (the repo folder keeps
 # a yt-dlp.exe): the tests run a private copy of the exe
 _bin = os.path.join(WORK, "bin")
 os.makedirs(_bin)
-shutil.copy2(EXE, os.path.join(_bin, "uloader.exe"))
+shutil.copy2(EXE, os.path.join(_bin, "odm.exe"))
 EXE_UNDER_TEST = EXE
-EXE = os.path.join(_bin, "uloader.exe")
+EXE = os.path.join(_bin, "odm.exe")
 
 
 def free_port():
@@ -381,6 +381,39 @@ def queue_with_one_failure():
 
 
 @test
+def sites_that_refuse_browser_names():
+    """A site that turns away programs calling themselves a browser (429 or 403) is asked once more under
+    Open Download Manager's own name - unless the user chose the name."""
+    d = outdir("ownname")
+    for code in ("429", "403"):
+        clear_log()
+        rc, out, dt = run(["-d", d, "-o", code + ".bin", BASE + "/nobrowser/three.bin?code=" + code])
+        check(rc == 0, "%s: exit %d\n%s" % (code, rc, out))
+        same(os.path.join(d, code + ".bin"), F3)
+        names = [r["ua"] for r in requests_log()]
+        check("Mozilla" in names[0] and names[1:] and all(n.startswith("OpenDownloadManager/") for n in names[1:]),
+              "names used: %r" % names)
+    clear_log()
+    rc, out, _ = run(["-d", d, "-o", "own.bin", "-U", "Mozilla-like/1", BASE + "/nobrowser/three.bin?code=403"])
+    names = {r["ua"] for r in requests_log()}
+    check(rc == 1 and names == {"Mozilla-like/1"}, "the user's own name was replaced: %r\n%s" % (names, out))
+    clear_log()
+    rc, out, _ = run(["-d", d, BASE + "/status/403"])
+    n = len(requests_log())
+    check(rc == 1 and "403" in out and n == 2, "a plain 403: exit %d, %d requests\n%s" % (rc, n, out))
+
+
+@test
+def waits_as_long_as_the_server_asks():
+    """429 with Retry-After: 4 - the next try comes after 4 seconds, not after 1."""
+    d = outdir("later")
+    rc, out, dt = run(["-d", d, "-U", "test/1", BASE + "/later/three.bin"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    check(4 <= dt < 15, "took %.1f s" % dt)
+    same(os.path.join(d, "three.bin"), F3)
+
+
+@test
 def speed_limit():
     d = outdir("limit")
     rc, out, dt = run(["-c", "4", "-l", "1M", "-d", d, BASE + "/r/three.bin"])
@@ -430,10 +463,10 @@ def already_downloaded_checks_the_version():
 
 @test
 def http_trace_hides_secrets():
-    """ULOADER_HTTP_TRACE logs the exchange but never cookie/authorization values."""
+    """ODM_HTTP_TRACE logs the exchange but never cookie/authorization values."""
     d = outdir("trace")
     log = os.path.join(WORK, "http-trace.txt")
-    env = dict(ENV, ULOADER_HTTP_TRACE=log)
+    env = dict(ENV, ODM_HTTP_TRACE=log)
     p = subprocess.run([EXE, "-d", d, "-b", "sid=TOPSECRET", "-H", "Authorization: Bearer ALSOSECRET",
                         BASE + "/r/three.bin"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=60)
     check(p.returncode == 0, "exit %d" % p.returncode)
@@ -541,7 +574,7 @@ def hls_same_name_at_the_same_time():
     with open(expected, "wb") as f:
         f.write(plain)
     d = outdir("hlsdup")
-    # two links -> two streams to U-loader (different playlist URLs), same name "dup"
+    # two links -> two streams to Open Download Manager (different playlist URLs), same name "dup"
     a = subprocess.Popen([EXE, "-c", "1", "-d", d, BASE + "/r/dup.m3u8"], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, env=ENV)
     time.sleep(1.0)
@@ -562,7 +595,7 @@ def update_check_against_github():
     the same or an older version is "latest"; a broken answer fails cleanly; a setup link
     outside the project's releases is ignored."""
     def check_update(path):
-        env = dict(ENV, ULOADER_UPDATE_URL=BASE + path)
+        env = dict(ENV, ODM_UPDATE_URL=BASE + path)
         p = subprocess.run([EXE, "--check-update"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=60)
         return p.returncode, p.stdout.decode("utf-8", "replace")
     rc, out = check_update("/release/9.9.9")
@@ -739,6 +772,55 @@ def pause_while_connection_stalled():
 
 
 @test
+def stuck_connection_does_not_hold_up_the_download():
+    """One connection goes silent: the others take its part over, nobody waits for the timeout (#17)."""
+    d = outdir("stuck")
+    rc, out, dt = run(["-c", "4", "-t", "60", "-d", d, BASE + "/stuck/big30.bin?kbps=3000"], timeout=90)
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    same(os.path.join(d, "big30.bin"), F30)
+    check(dt < 25, "took %.1f s: waited for the stuck connection" % dt)
+
+
+@test
+def very_slow_line_still_gets_there():
+    """1 KB/s per connection is slow, not stuck: work must not be passed around without end (#17)."""
+    d = outdir("slowline")
+    src = make("tiny.bin", 1100 * 1024, seed=5)
+    clear_log()
+    p = subprocess.Popen([EXE, "-c", "2", "-t", "60", "-d", d, BASE + "/drip/tiny.bin"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, env=ENV)
+    try:
+        p.wait(90)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise Fail("no end in sight after 90 s")
+    same(os.path.join(d, "tiny.bin"), src)
+    n = len([r for r in requests_log() if r["path"].startswith("/drip/")])
+    check(n < 12, "%d requests for two connections" % n)
+
+
+@test
+def server_that_goes_silent_ends_in_an_error():
+    """Every connection hangs: the download fails after its retries, with the progress kept."""
+    d = outdir("silent")
+    rc, out, dt = run(["-c", "4", "-t", "5", "-R", "1", "-d", d, BASE + "/silent/big30.bin"], timeout=120)
+    check(rc == 1 and "failed" in out, "exit %d\n%s" % (rc, out))
+    check(os.path.exists(os.path.join(d, "big30.bin.ulstate")), "no state saved")
+
+
+@test
+def server_that_limits_connections():
+    """Two at a time, 503 for more: the refused ones leave the others alone and stop asking (#17)."""
+    d = outdir("limit")
+    clear_log()
+    rc, out, dt = run(["-c", "8", "-d", d, BASE + "/limit/big30.bin?kbps=4000"], timeout=90)
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    same(os.path.join(d, "big30.bin"), F30)
+    n = len([r for r in requests_log() if r["path"].startswith("/limit/")])
+    check(n < 30, "%d requests to a server that lets two in" % n)
+
+
+@test
 def credentials_not_forwarded_across_hosts():
     d = outdir("auth")
     clear_log()
@@ -778,7 +860,7 @@ def empty_input_list_is_an_error():
 
 @test
 def native_host_protocol():
-    """Talk to uloader.exe the way Chrome does (4-byte length + JSON)."""
+    """Talk to odm.exe the way Chrome does (4-byte length + JSON)."""
     import struct
 
     def exchange(payloads):
@@ -798,7 +880,7 @@ def native_host_protocol():
     check(res[0].get("ok") is True and "version" in res[0], "ping failed: %s" % res)
     check(res[1].get("ok") is False and res[2].get("ok") is False, "bad requests must be refused: %s" % res)
     check(res[3].get("ok") is False, "javascript: link must be refused: %s" % res)
-    # verify: a captured browser download is only accepted when U-loader can
+    # verify: a captured browser download is only accepted when Open Download Manager can
     # really get the file (refusals are answered before any job is created)
     rc, res = exchange([json.dumps({"action": "download", "url": BASE + "/status/403", "verify": True}).encode(),
                         json.dumps({"action": "download", "url": BASE + "/page", "filename": "report.pdf",
@@ -816,9 +898,44 @@ def native_host_protocol():
     check(p.returncode is not None, "host hung on a huge length")
 
 
+@test
+def data_of_the_old_name_is_taken_over():
+    """The program was called U-loader up to 1.3.0: its data folder is copied once, never changed."""
+    import struct
+    appdata = os.path.join(WORK, "appdata")
+    old, new = os.path.join(appdata, "U-loader"), os.path.join(appdata, "Open Download Manager")
+    files = {"settings.txt": b"# U-loader window settings\ndir=D:\\x\n", "downloads.txt": b"ULOADER-LIST 1\n" * 5000}
+    os.makedirs(os.path.join(old, "a folder"))
+    for n, data in files.items():
+        with open(os.path.join(old, n), "wb") as f:
+            f.write(data)
+    env = {k: v for k, v in ENV.items() if k not in ("ODM_DATA", "ULOADER_DATA")}
+    env["APPDATA"] = appdata
+    msg = b'{"action":"ping"}'
+
+    def ping():                                      # writes browser.txt into the data folder
+        p = subprocess.Popen([EXE, "chrome-extension://ednpijjpophhlcbidanppgjliblinjga/"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        return p, struct.pack("<I", len(msg)) + msg
+    running = [ping() for _ in range(6)]             # all at once: one copies, nobody sees half of it
+    for p, data in running:
+        p.communicate(data, timeout=30)
+    for folder in (old, new):
+        for n, data in files.items():
+            check(open(os.path.join(folder, n), "rb").read() == data, "%s differs in %s" % (n, folder))
+    check(os.path.exists(os.path.join(new, "browser.txt")), "the new folder is not used")
+    check(sorted(os.listdir(old)) == ["a folder", "downloads.txt", "settings.txt"], "old folder changed: %s" % os.listdir(old))
+    check(sorted(os.listdir(appdata)) == ["Open Download Manager", "U-loader"], "left over: %s" % os.listdir(appdata))
+    # only once: what is deleted in the new folder does not come back
+    os.remove(os.path.join(new, "downloads.txt"))
+    p, data = ping()
+    p.communicate(data, timeout=30)
+    check(not os.path.exists(os.path.join(new, "downloads.txt")), "copied a second time")
+
+
 # ----------------------------------------------------------------------
 def main():
-    print("U-loader tests: %s (run as a private copy)\nwork dir: %s\n" % (EXE_UNDER_TEST, WORK))
+    print("Open Download Manager tests: %s (run as a private copy)\nwork dir: %s\n" % (EXE_UNDER_TEST, WORK))
     passed = failed = skipped = 0
     for fn in TESTS:
         if ONLY and ONLY not in fn.__name__:

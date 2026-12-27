@@ -1,6 +1,6 @@
-"""Browser path end to end: fake browser (kill-on-close job) -> uloader.exe native host
+"""Browser path end to end: fake browser (kill-on-close job) -> odm.exe native host
 -> GUI started through Explorer with --job -> download. Then a second request goes to the
-running window over WM_COPYDATA, and "open" shows it. Uses the real %APPDATA%\\U-loader
+running window over WM_COPYDATA, and "open" shows it. Uses the real %APPDATA%\\Open Download Manager
 (an Explorer-started process gets Explorer's environment); removed afterwards if it was
 not there before."""
 import json
@@ -18,7 +18,7 @@ PROJ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 E2E = os.path.join(HERE, "e2e")
 FIX = os.path.abspath(os.path.join(HERE, "..", "fixture"))
 OUT = os.path.join(HERE, "t3", "out")
-APPDATA_DIR = os.path.join(os.environ["APPDATA"], "U-loader")
+APPDATA_DIR = os.path.join(os.environ["APPDATA"], "Open Download Manager")
 existed = os.path.exists(APPDATA_DIR)
 results = []
 
@@ -29,14 +29,14 @@ def ok(name, cond, detail=""):
 
 
 def browser(*msgs):
-    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "fake_browser.py"), os.path.join(E2E, "uloader.exe")]
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "fake_browser.py"), os.path.join(E2E, "odm.exe")]
                        + [json.dumps(m) for m in msgs], capture_output=True, text=True, timeout=60)
     return [json.loads(x) for x in r.stdout.splitlines() if x.startswith("{")], r
 
 
 shutil.rmtree(os.path.join(HERE, "t3"), ignore_errors=True)
 os.makedirs(OUT)
-shutil.copy2(os.path.join(HERE, "build", "uloader-gui.exe"), os.path.join(E2E, "uloader-gui.exe"))
+shutil.copy2(os.path.join(HERE, "build", "odm-gui.exe"), os.path.join(E2E, "odm-gui.exe"))
 port = U.free_port()
 srv = subprocess.Popen([sys.executable, "-I", os.path.join(PROJ, "tests", "server.py"), str(port), FIX,
                         os.path.join(HERE, "t3", "srv.log")])
@@ -44,7 +44,7 @@ base = "http://127.0.0.1:%d" % port
 time.sleep(0.8)
 gui_pid = None
 try:
-    ok("no U-loader window before the test", not U.user32.FindWindowW(U.CLASS, None))
+    ok("no Open Download Manager window before the test", not U.user32.FindWindowW(U.CLASS, None))
     replies, r = browser({"action": "ping"},
                          {"action": "download", "url": base + "/r/big30.bin", "dir": OUT, "filename": "via-browser.bin",
                           "connections": "8"})
@@ -57,7 +57,7 @@ try:
     n = ctypes.c_ulong(1024)
     ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, out, ctypes.byref(n))
     ctypes.windll.kernel32.CloseHandle(h)
-    ok("window started from the e2e folder", out.value.lower().endswith(r"e2e\uloader-gui.exe"), out.value)
+    ok("window started from the e2e folder", out.value.lower().endswith(r"e2e\odm-gui.exe"), out.value)
     ps = subprocess.run(["powershell", "-NoProfile", "-Command",
                          "$p=Get-CimInstance Win32_Process -Filter 'ProcessId=%d'; (Get-Process -Id $p.ParentProcessId).Name" % gui_pid],
                         capture_output=True, text=True).stdout.strip()
@@ -68,7 +68,7 @@ try:
                not os.path.exists(os.path.join(OUT, "via-browser.bin.ulpart")), 60, what="browser download")
     ok("browser download: SHA-256 matches",
        U.sha256(os.path.join(OUT, "via-browser.bin")) == U.sha256(os.path.join(FIX, "big30.bin")))
-    ok("Explorer-started window uses %APPDATA%\\U-loader", os.path.exists(os.path.join(APPDATA_DIR, "downloads.txt")))
+    ok("Explorer-started window uses %APPDATA%\\Open Download Manager", os.path.exists(os.path.join(APPDATA_DIR, "downloads.txt")))
 
     replies, r = browser({"action": "download", "url": base + "/r/big.bin", "dir": OUT, "filename": "second-via-browser.bin"},
                          {"action": "open"})

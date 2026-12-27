@@ -1,31 +1,39 @@
 /*
- * U-loader - segmented multi-connection download engine.
+ * Open Download Manager - segmented multi-connection download engine.
  *
- * The file is split into segments, one per connection. Whenever a
- * connection finishes its segment it takes over the second half of the
- * largest remaining segment ("dynamic segmentation"),
- * so every connection stays busy until the very last byte.
+ * The file is split into segments, one per connection. A connection that
+ * finishes its segment helps the one that would finish last: it takes over
+ * the end of that segment, as much as makes both finish at the same time at
+ * the speeds measured so far (#17). So every connection stays busy until
+ * the last bytes, and a slow or stuck one never holds up the download.
  *
  * Progress is checkpointed to "<file>.ulstate" so an interrupted download
  * (pause, crash, network loss) resumes where it stopped.
  */
-#include "uloader.h"
+#include "odm.h"
 #include <process.h>
 #include <winioctl.h>
 
 #define BUF_SIZE   (256 * 1024)
-#define MIN_SPLIT  (512 * 1024)    /* never create segments smaller than this */
+#define MIN_SPLIT  (512 * 1024)    /* smaller first segments are not worth a connection */
+#define MIN_STEAL  (64 * 1024)     /* least a helping connection takes over... */
+#define MIN_GAIN   0.25            /* ...and the seconds it must save */
 #define MAX_SEGS   128
-
-/* Splitting is only safe while MIN_SPLIT > one read: a worker that is
-   mid-write can never overlap the half that was split off. */
-typedef char split_guard[(MIN_SPLIT > BUF_SIZE) ? 1 : -1];
 
 typedef struct {
     int64_t pos;     /* next byte to download        */
     int64_t end;     /* exclusive end of the segment */
     int     owner;   /* worker id, -1 = nobody       */
+    int64_t hold;    /* the owner is writing up to here: never split below it */
 } seg_t;
+
+/* what a connection has shown so far (under dl_ctx.lock) */
+typedef struct {
+    double rate;     /* bytes/s, 0 = not known yet   */
+    double since;    /* when its current answer began */
+    double seen;     /* when it last received data (or asked for it) */
+    int    warm;     /* its last answer was read to the end: the connection can be used again */
+} pace_t;
 
 typedef struct dl_ctx dl_ctx;
 
@@ -44,9 +52,18 @@ struct dl_ctx {
     const char       *url;            /* URL the workers use (after redirects) */
     volatile LONG     use_orig;       /* redirect target expired: use job->url */
     HANDLE            file;
+    HANDLE            finished;       /* event: every byte is written */
     CRITICAL_SECTION  lock;
     seg_t             segs[MAX_SEGS];
     int               nsegs;
+    pace_t            pace[UL_MAX_CONN];
+    double            lat_new, lat_kept;   /* seconds from request to first byte: new / kept connection */
+    volatile LONG     streaming;      /* connections receiving data right now */
+    volatile LONG     gave_up;        /* a connection used up its retries */
+    int               limit;          /* connections the server lets in at a time, 0 = no limit seen */
+    double            limit_until;    /* then try one more */
+    int               limit_wait;     /* seconds until that */
+    int               taken;          /* times a silent connection lost its work */
     int64_t           total;          /* -1 = unknown */
     int               ranges;         /* server supports byte ranges */
     http_response    *handoff;        /* probe response reused by worker 0 */
@@ -121,44 +138,103 @@ static void throttle(dl_ctx *c, int64_t n)
     speed_limit_take(c->t, n);               /* the window's limiter: all downloads together (#2) */
 }
 
-/* Give a finished worker something to do: an orphaned segment, or the
-   back half of the biggest segment still in progress. */
+/* Give a finished worker something to do: an orphaned segment, or the end
+   of the segment that would be finished last. -1 = nothing worth it now. */
 static int acquire_segment(dl_ctx *c, int id)
 {
     int best = -1, slot = -1;
-    int64_t best_rem = 0;
+    int64_t best_rem = 0, best_from = 0;
+    double now = now_sec(), avg = 0;
     EnterCriticalSection(&c->lock);
     if (!c->ranges) goto none;
+    if (c->limit > 0) {
+        int active = 0;
+        for (int i = 0; i < c->nsegs; i++) if (c->segs[i].owner >= 0 && c->segs[i].pos < c->segs[i].end) active++;
+        if (active >= c->limit) {
+            if (now < c->limit_until) goto none;
+            c->limit++;                          /* maybe it was only busy: one more try */
+            c->limit_wait = c->limit_wait < 40 ? c->limit_wait * 2 : 80;
+            c->limit_until = now + c->limit_wait;
+        }
+    }
     for (int i = 0; i < c->nsegs; i++) {
         int64_t rem = c->segs[i].end - c->segs[i].pos;
         if (c->segs[i].owner < 0 && rem > best_rem) { best = i; best_rem = rem; }
     }
     if (best >= 0) {
         c->segs[best].owner = id;
+        c->segs[best].hold = c->segs[best].pos;
+        c->pace[id].seen = now;
         LeaveCriticalSection(&c->lock);
         return best;
     }
+
+    int known = 0;
+    for (int i = 0; i < UL_MAX_CONN; i++)
+        if (c->pace[i].rate > 0) { avg += c->pace[i].rate; known++; }
+    avg = known ? avg / known : 0;
+    double mine = c->pace[id].rate > 0 ? c->pace[id].rate : avg;
+    /* what it costs to begin: a new connection also needs about as long
+       again to get up to speed */
+    double fresh = c->lat_new > 0 ? 2 * c->lat_new : 0.6;
+    double lat = c->pace[id].warm && c->lat_kept > 0 ? c->lat_kept : fresh, longest = 0, theirs = 0;
+    /* a connection that says nothing for this long is taken for stuck (under a
+       speed limit they all pause) */
+    double stuck = c->cfg->speed_limit > 0 || speed_limit_get() > 0 ? 30 : c->lat_new > 0.75 ? 4 * c->lat_new : 3;
+    stuck *= 1 + c->taken / 4;                  /* all of them silent: more patience each time */
     for (int i = 0; i < c->nsegs; i++) {
-        int64_t rem = c->segs[i].end - c->segs[i].pos;
-        if (c->segs[i].owner >= 0 && rem > best_rem) { best = i; best_rem = rem; }
+        if (c->segs[i].owner < 0) continue;
+        int64_t from = c->segs[i].hold > c->segs[i].pos ? c->segs[i].hold : c->segs[i].pos;
+        int64_t rem = c->segs[i].end - from;
+        const pace_t *p = &c->pace[c->segs[i].owner];
+        if (rem > 0 && now - p->seen > stuck) {          /* take all of it */
+            best = i; best_rem = rem; best_from = from; theirs = 0;
+            break;
+        }
+        if (rem < MIN_STEAL) continue;
+        double v = p->rate;
+        /* still getting up to speed: expect the usual */
+        if (v < avg && (v <= 0 || now - p->since < fresh)) v = avg;
+        if (v <= 0) continue;                   /* nothing measured yet: ask again in a moment */
+        double left = (double)rem / v;
+        if (left > longest) { best = i; longest = left; best_rem = rem; best_from = from; theirs = v; }
     }
-    if (best < 0 || best_rem < 2 * (int64_t)MIN_SPLIT) goto none;
+    if (best < 0) goto none;
+    double keep = 0;
+    if (theirs <= 0) c->taken++;
+    else {
+        if (mine < 1) mine = theirs;
+        /* they keep `keep` bytes: keep / theirs = lat + (rem - keep) / mine */
+        keep = theirs * ((double)best_rem + lat * mine) / (theirs + mine);
+        if (keep > (double)(best_rem - MIN_STEAL)) goto none;
+        if (longest - keep / theirs < (lat > MIN_GAIN ? lat : MIN_GAIN)) goto none;
+    }
     for (int i = 0; i < c->nsegs; i++)
         if (c->segs[i].owner < 0 && c->segs[i].pos >= c->segs[i].end) { slot = i; break; }
     if (slot < 0) {
         if (c->nsegs >= MAX_SEGS) goto none;
         slot = c->nsegs++;
     }
-    int64_t mid = c->segs[best].pos + best_rem / 2;
-    c->segs[slot].pos = mid;
+    int64_t mid = best_from + (int64_t)keep;
+    c->segs[slot].pos = c->segs[slot].hold = mid;
     c->segs[slot].end = c->segs[best].end;
     c->segs[slot].owner = id;
     c->segs[best].end = mid;
+    c->pace[id].seen = now;
     LeaveCriticalSection(&c->lock);
     return slot;
 none:
     LeaveCriticalSection(&c->lock);
     return -1;
+}
+
+/* everything is there (or a missing size makes helping impossible) */
+static int nothing_left(dl_ctx *c)
+{
+    EnterCriticalSection(&c->lock);
+    int r = remaining_locked(c) == 0;
+    LeaveCriticalSection(&c->lock);
+    return r;
 }
 
 static void release_segment(dl_ctx *c, int si)
@@ -168,7 +244,7 @@ static void release_segment(dl_ctx *c, int si)
     LeaveCriticalSection(&c->lock);
 }
 
-enum { FETCH_OK, FETCH_RETRY, FETCH_GIVEUP, FETCH_STOP };
+enum { FETCH_OK, FETCH_RETRY, FETCH_GIVEUP, FETCH_STOP, FETCH_BUSY };
 
 /* Did the file change since the download started? The ETag of a range
    reply must differ from the first reply's. Load-balanced servers may
@@ -185,12 +261,16 @@ static int changed_on_server(dl_ctx *c, const http_response *r)
 
 /* One HTTP request for segment si: stream bytes until the segment (or the
    request chunk) is finished, the connection drops, or we are told to stop. */
-static int fetch_once(dl_ctx *c, int si, char *buf, DWORD bufsz, char *err, size_t errlen)
+static int fetch_once(dl_ctx *c, int id, int si, char *buf, DWORD bufsz, char *err, size_t errlen)
 {
     http_response r;
     int64_t pos, end, req_to = -1;
+    double asked = 0;
 
     EnterCriticalSection(&c->lock);
+    c->pace[id].seen = now_sec();
+    int warm = c->pace[id].warm;
+    c->pace[id].warm = 0;
     pos = c->segs[si].pos;
     end = c->segs[si].end;
     LeaveCriticalSection(&c->lock);
@@ -216,6 +296,7 @@ static int fetch_once(dl_ctx *c, int si, char *buf, DWORD bufsz, char *err, size
         }
         const char *u = c->use_orig ? c->job->url : c->url;
         InterlockedIncrement(&c->nreq);
+        asked = now_sec();
         int rq = http_request(c->s, u, c->job->headers, from, req_to, 0, &r, err, errlen);
         if (rq != 0) return rq == -2 ? FETCH_GIVEUP : FETCH_RETRY;
         int ok;
@@ -256,15 +337,26 @@ static int fetch_once(dl_ctx *c, int si, char *buf, DWORD bufsz, char *err, size
             /* 4xx (except timeout / rate-limit) and range refusals will not fix themselves */
             if ((st >= 400 && st < 500 && st != 408 && st != 429) || st == 200 || st == 206)
                 return FETCH_GIVEUP;
-            return FETCH_RETRY;
+            return st == 429 || st == 503 ? FETCH_BUSY : FETCH_RETRY;
         }
     }
 
     int result = FETCH_OK;
     int64_t got_total = 0;
+    double mark = now_sec(), rate = 0;
+    int64_t marked = 0;                    /* bytes since `mark` */
+    LONG serving = InterlockedIncrement(&c->streaming);
+    EnterCriticalSection(&c->lock);
+    c->pace[id].since = c->pace[id].seen = mark;
+    if (c->limit > 0 && serving > c->limit) c->limit = (int)serving;
+    if (asked > 0) {
+        double *lat = warm ? &c->lat_kept : &c->lat_new;
+        *lat = *lat > 0 ? 0.7 * *lat + 0.3 * (mark - asked) : mark - asked;
+    }
+    LeaveCriticalSection(&c->lock);
     for (;;) {
         DWORD got = 0;
-        if (http_read(&r, buf, bufsz, &got) != 0) {
+        if (http_read_now(&r, buf, bufsz, &got) != 0) {
             win_errstr(GetLastError(), err, errlen);
             result = got_total > 0 && c->ranges ? FETCH_OK : FETCH_RETRY;
             break;
@@ -289,11 +381,22 @@ static int fetch_once(dl_ctx *c, int si, char *buf, DWORD bufsz, char *err, size
             break;
         }
         int64_t take = got;
+        marked += got;
+        double now = now_sec();
         EnterCriticalSection(&c->lock);
         int64_t avail = c->segs[si].end - c->segs[si].pos;
         pos = c->segs[si].pos;
-        LeaveCriticalSection(&c->lock);
         if (take > avail) take = avail;
+        c->segs[si].hold = pos + take;         /* being written: a split must leave it alone */
+        c->pace[id].seen = now;
+        if (now - mark >= 0.1) {
+            double v = (double)marked / (now - mark);
+            rate = rate > 0 ? 0.6 * rate + 0.4 * v : v;
+            c->pace[id].rate = rate;
+            mark = now;
+            marked = 0;
+        }
+        LeaveCriticalSection(&c->lock);
         if (take > 0) {
             if (!write_at(c->file, buf, (DWORD)take, pos)) {
                 char e[200];
@@ -314,9 +417,22 @@ static int fetch_once(dl_ctx *c, int si, char *buf, DWORD bufsz, char *err, size
         if (take < (int64_t)got || pos >= end) {          /* segment done or shrunk */
             if (take < (int64_t)got && c->total >= 0 && pos >= c->total)   /* past the end of the file */
                 snprintf(err, errlen, "server sent more data than announced");
+            /* the whole answer was read: WinHTTP keeps the connection for the next request */
+            if (take == (int64_t)got && req_to >= 0 && pos == req_to + 1) {
+                EnterCriticalSection(&c->lock);
+                c->pace[id].warm = 1;
+                LeaveCriticalSection(&c->lock);
+            }
             break;
         }
         if (ABORTED(c)) { result = FETCH_STOP; break; }
+    }
+    InterlockedDecrement(&c->streaming);
+    if (rate <= 0 && got_total > 0) {      /* a short answer: better a rough speed than none */
+        double took = now_sec() - mark;
+        EnterCriticalSection(&c->lock);
+        c->pace[id].rate = (double)got_total / (took > 0.001 ? took : 0.001);
+        LeaveCriticalSection(&c->lock);
     }
     http_close(&r);
     return result;
@@ -332,13 +448,19 @@ static unsigned __stdcall worker_main(void *arg)
                    (glim > 0 && glim < 4 * BUF_SIZE)) ? 16384 : BUF_SIZE;
     char *buf = xmalloc(bufsz);
     char err[256];
-    int si = w->seg, attempt = 0;
+    int si = w->seg, attempt = 0, barren = 0;
     int64_t best = -1;      /* furthest position reached in this segment */
 
     while (!ABORTED(c)) {
         if (si < 0) {
             si = acquire_segment(c, w->id);
-            if (si < 0) break;
+            if (si < 0) {
+                /* nothing worth taking over now, but a connection may still
+                   slow down or drop out before the last byte */
+                if (!c->ranges || c->gave_up || nothing_left(c)) break;
+                WaitForSingleObject(c->finished, 50);
+                continue;
+            }
             attempt = 0;
             best = -1;
         }
@@ -350,7 +472,7 @@ static unsigned __stdcall worker_main(void *arg)
         if (best < start_pos) best = start_pos;
 
         err[0] = 0;
-        int r = fetch_once(c, si, buf, bufsz, err, sizeof err);
+        int r = fetch_once(c, w->id, si, buf, bufsz, err, sizeof err);
         if (r == FETCH_STOP) { if (c->fatal && err[0]) set_err(c, err); break; }
 
         /* Only real forward progress resets the retry budget. Without range
@@ -360,16 +482,53 @@ static unsigned __stdcall worker_main(void *arg)
         LeaveCriticalSection(&c->lock);
         int advanced = now_pos > best;
         if (advanced) best = now_pos;
-        if (r == FETCH_OK && (advanced || now_pos >= now_end)) { attempt = 0; continue; }
+        if (advanced) barren = 0;
+        if (now_pos >= now_end) {                 /* done, or others took the rest */
+            /* (they may all be waiting for a dead server: that must end, too) */
+            if (!advanced && r != FETCH_OK && ++barren > c->cfg->retries) {
+                set_err(c, err[0] ? err : "no answer");
+                InterlockedExchange(&c->gave_up, 1);
+                break;
+            }
+            attempt = 0;
+            continue;
+        }
+        if (r == FETCH_OK && advanced) { attempt = 0; continue; }
+        if (r == FETCH_BUSY) {
+            /* The server lets no more connections in while others are being
+               served: leave the work to those, and see acquire_segment() for
+               when to ask again. */
+            if (c->ranges && c->streaming > 0) {
+                set_err(c, err);
+                EnterCriticalSection(&c->lock);
+                c->segs[si].owner = -1;
+                if (c->limit <= 0 || c->limit > c->streaming) c->limit = c->streaming > 0 ? (int)c->streaming : 1;
+                if (c->limit_wait <= 0) c->limit_wait = 5;
+                c->limit_until = now_sec() + c->limit_wait;
+                LeaveCriticalSection(&c->lock);
+                si = -1;
+                continue;
+            }
+            r = FETCH_RETRY;
+        }
         if (r == FETCH_OK) r = FETCH_RETRY;
         if (advanced) attempt = 0;
         set_err(c, err[0] ? err : "connection closed early");
         attempt++;
-        if (r == FETCH_GIVEUP && attempt >= 2) break;
-        if (attempt > c->cfg->retries) break;
+        if ((r == FETCH_GIVEUP && attempt >= 2) || attempt > c->cfg->retries) {
+            InterlockedExchange(&c->gave_up, 1);
+            break;
+        }
         ctx_sleep(c, (DWORD)(attempt < 16 ? 500 * attempt : 8000));
     }
     if (si >= 0) release_segment(c, si);   /* let another connection finish it */
+    if (c->ranges && !ABORTED(c) && nothing_left(c)) {
+        /* every byte is written: do not wait for a stuck connection whose
+           work others took over */
+        SetEvent(c->finished);
+        http_session_interrupt(c->s, 1);
+        http_session_cancel(c->s);
+    }
     free(buf);
     return 0;
 }
@@ -439,6 +598,7 @@ static int load_state(dl_ctx *c, const char *path)
                 segs[nseg].pos = a;
                 segs[nseg].end = b;
                 segs[nseg].owner = -1;
+                segs[nseg].hold = a;
                 nseg++;
             } else if (strcmp(v, "end") == 0) {
                 ended = 1;
@@ -643,6 +803,7 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
     c->cfg = cfg;
     c->job = job;
     c->file = INVALID_HANDLE_VALUE;
+    c->finished = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (probe.status == 206 && probe.range_total >= 0 && probe.range_start == 0) {
         c->ranges = 1;
         c->total = probe.range_total;
@@ -744,6 +905,7 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
         for (int i = 0; i < n; i++) {
             c->segs[i].pos = c->total >= 0 ? share_of(c->total, i, n) : 0;
             c->segs[i].end = c->total >= 0 ? share_of(c->total, i + 1, n) : INT64_MAX;
+            c->segs[i].hold = c->segs[i].pos;
             c->segs[i].owner = -1;
         }
         c->handoff = xmalloc(sizeof(http_response));
@@ -812,6 +974,7 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
         }
     }
 
+    http_session_interrupt(s, 0);
     double elapsed = now_sec() - c->t0;
     EnterCriticalSection(&c->lock);
     int64_t rem = remaining_locked(c);
@@ -891,6 +1054,7 @@ out:
     free(ws);
     if (c->handoff) { http_close(c->handoff); free(c->handoff); }
     if (c->file != INVALID_HANDLE_VALUE) CloseHandle(c->file);
+    CloseHandle(c->finished);
     DeleteCriticalSection(&c->lock);
     free(c->etag);
     free(c->lastmod);

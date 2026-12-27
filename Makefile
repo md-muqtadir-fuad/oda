@@ -1,6 +1,6 @@
-# U-loader - build with MinGW-w64 gcc:  make        (or run build.bat)
-#   uloader.exe       command line + browser bridge
-#   uloader-gui.exe   the window
+# Open Download Manager - build with MinGW-w64 gcc:  make        (or run build.bat)
+#   odm.exe       command line + browser bridge
+#   odm-gui.exe   the window
 CC      = gcc
 WINDRES ?= windres
 CFLAGS  = -O2 -Wall -Wextra -Wno-unused-parameter -std=gnu11
@@ -9,22 +9,22 @@ LIBS    = -lwinhttp -lbcrypt -lws2_32 -lshell32 -lole32 -loleaut32 -luuid -ladva
 GUILIBS = -lcomctl32 -lgdi32 -luxtheme -lcomdlg32
 CORE    = src/util.c src/http.c src/ftp.c src/engine.c src/hls.c src/extract.c \
           src/torrent.c src/task.c
-HDRS    = src/uloader.h
-GUIRES  = src/gui.rc src/gui_res.h src/gui.manifest src/gui.ico
+HDRS    = src/odm.h
+GUIRES  = src/gui.rc src/gui_res.h src/gui.manifest src/gui.ico src/tray-light.ico src/tray-dark.ico
 
-all: uloader.exe uloader-gui.exe
+all: odm.exe odm-gui.exe
 
-uloader.exe: src/main.c src/host.c $(CORE) $(HDRS)
+odm.exe: src/main.c src/host.c $(CORE) $(HDRS)
 	$(CC) $(CFLAGS) src/main.c src/host.c $(CORE) -o $@ $(LDFLAGS) $(LIBS)
 
 src/gui.res: $(GUIRES)
 	$(WINDRES) src/gui.rc -O coff -o $@
 
-uloader-gui.exe: src/gui.c src/gui_res.h src/gui.res $(CORE) $(HDRS)
-	$(CC) $(CFLAGS) -mwindows -municode src/gui.c $(CORE) src/gui.res -o $@ $(LDFLAGS) $(LIBS) $(GUILIBS)
+odm-gui.exe: src/gui.c src/theme.c src/theme.h src/gui_res.h src/gui.res $(CORE) $(HDRS)
+	$(CC) $(CFLAGS) -mwindows -municode src/gui.c src/theme.c $(CORE) src/gui.res -o $@ $(LDFLAGS) $(LIBS) $(GUILIBS)
 
-test: uloader.exe
-	python -I tests/run_tests.py uloader.exe
+test: odm.exe
+	python -I tests/run_tests.py odm.exe
 
 # make runs recipes in cmd.exe (mingw32-make alone) or in sh (MSYS, Git
 # Bash). cmd.exe echoes the quotes, sh does not: delete with the right tool.
@@ -35,6 +35,6 @@ else
 endif
 
 clean:
-	-$(call RM_FILES,uloader.exe uloader-gui.exe src/gui.res)
+	-$(call RM_FILES,odm.exe odm-gui.exe src/gui.res)
 
 .PHONY: all test clean

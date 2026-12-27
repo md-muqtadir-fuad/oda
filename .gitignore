@@ -4,7 +4,8 @@
 *.o
 *.obj
 
-# Written by "uloader --install" (contains this machine's path)
+# Written by "odm --install" (contains this machine's path)
+odm-host.json
 uloader-host.json
 
 # Download working files

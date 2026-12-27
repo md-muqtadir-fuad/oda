@@ -1,9 +1,9 @@
 /*
- * U-loader - fast multi-connection downloader for Windows
+ * Open Download Manager - fast multi-connection downloader for Windows
  * Shared declarations.
  */
-#ifndef ULOADER_H
-#define ULOADER_H
+#ifndef ODM_H
+#define ODM_H
 
 #define __USE_MINGW_ANSI_STDIO 1
 #ifndef WIN32_LEAN_AND_MEAN
@@ -25,9 +25,10 @@
 
 /* 64-bit only: progress counters (volatile LONG64) are read by other
    threads without locks, which is tear-free only on 64-bit Windows */
-_Static_assert(sizeof(void *) == 8, "U-loader is built for 64-bit Windows (x86_64 MinGW-w64)");
+_Static_assert(sizeof(void *) == 8, "Open Download Manager is built for 64-bit Windows (x86_64 MinGW-w64)");
 
-#define UL_NAME        "U-loader"
+#define UL_NAME        "Open Download Manager"
+#define UL_PRODUCT     "OpenDownloadManager"   /* the name where spaces are not allowed (User-Agent) */
 #define UL_VERSION     "1.3.0"
 #define UL_MAX_CONN    32
 #define UL_MAX_HEADERS 48
@@ -37,11 +38,21 @@ _Static_assert(sizeof(void *) == 8, "U-loader is built for 64-bit Windows (x86_6
 
 /* GUI <-> native host contract */
 #ifndef UL_GUI_CLASS                    /* a test build may use its own class */
-#define UL_GUI_CLASS      L"ULoaderMainWindow"
+#define UL_GUI_CLASS      L"OpenDownloadManagerMainWindow"
+#define UL_REAL_WINDOW    1
 #endif
-#define UL_GUI_EXE        "uloader-gui.exe"
+#define UL_GUI_EXE        "odm-gui.exe"
 #define UL_COPYDATA_JOB   0x554C4A42   /* WM_COPYDATA dwData; lpData = UTF-8 job file path */
-#define UL_HOST_NAME      "com.uloader.host"
+#define UL_HOST_NAME      "com.opendownloadmanager.host"
+
+/* The program was called U-loader up to version 1.3.0. What it left on a
+   computer under that name keeps working: */
+#define OLD_NAME          "U-loader"                 /* data folder in %APPDATA% (copied once) */
+#define OLD_GUI_CLASS     L"ULoaderMainWindow"       /* a window of the old version still open */
+#define OLD_HOST_NAME     "com.uloader.host"         /* what an extension not reloaded yet asks for */
+#define OLD_HOST_JSON     "uloader-host.json"
+#define OLD_LIST_MAGIC    "ULOADER-LIST 1"           /* first line of downloads.txt */
+#define OLD_META_STREAM   "uloader.meta"
 
 /* ------------------------------------------------------------------ */
 /* configuration                                                       */
@@ -121,6 +132,7 @@ struct ul_task {
     volatile LONG64 eta;      /* seconds, -1 = unknown         */
     volatile LONG   conns;    /* active connections / peers    */
     volatile LONG   state;    /* TS_*                          */
+    volatile LONG   checking; /* 1 = saved, the antivirus is looking at it */
 
     CRITICAL_SECTION lock;    /* guards everything below       */
     char  *name;              /* display name                  */
@@ -143,7 +155,7 @@ void     task_progress(ul_task *t);          /* fields updated -> notify front-e
 void     tlog(ul_task *t, int kind, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
 
 /* Job files: what the browser extension / native host hands over.
-   Text, one "key=value" per line, first line "U-LOADER-JOB 1".
+   Text, one "key=value" per line, first line "ODM-JOB 1".
    Keys: url, mode (auto|direct|ytdlp), referer, ua, name, dir,
    connections, quality, cookies (path of a Netscape cookies.txt). */
 int  job_load(const char *path, ul_config *cfg, char **url);
@@ -229,9 +241,10 @@ int         category_of(const char *filename);
    cfg->by_category is on. malloc'ed. */
 char       *category_folder(const ul_config *cfg, const char *filename);
 
-/* U-loader's data folder: ULOADER_DATA, else %APPDATA%\U-loader. malloc'ed. */
-char *uloader_data_dir(void);
-/* The browser extension has talked to U-loader (#13): the native host
+/* The data folder: ODM_DATA (or ULOADER_DATA, its old name), else
+   %APPDATA%\Open Download Manager - the first time a copy of U-loader's. malloc'ed. */
+char *odm_data_dir(void);
+/* The browser extension has talked to Open Download Manager (#13): the native host
    records it, the window asks. */
 void browser_mark_connected(void);
 int  browser_connected(void);
@@ -260,7 +273,8 @@ int     file_meta_matches(const char *p, const char *etag, const char *lastmod);
    internet" mark. 0 = fine (or it could not be checked), 1 = removed or refused:
    err says why. */
 int     file_scan(const char *path, const char *url, char *err, size_t errlen);
-/* file_scan for a download, when its cfg->scan is on; logs a refusal */
+/* file_scan for a download, when its cfg->scan is on; shows that it is waiting (t->checking,
+   the stage) and logs a refusal */
 int     task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *url);
 int     file_rename(const char *from, const char *to);
 int     dir_create(const char *p);
@@ -318,6 +332,7 @@ typedef struct {
     char     *etag;
     char     *last_modified;
     char     *final_url;        /* URL after redirects                 */
+    int       retry_after;      /* seconds the server asks to wait, 0 = does not say */
 } http_response;
 
 #define HTTP_TEXT  1  /* allow compressed responses (for playlists/pages) */
@@ -328,6 +343,7 @@ void             http_session_free(http_session *s);
 /* Abort every request of the session that is in progress (from any thread):
    blocked reads fail at once. Used when pausing. */
 void             http_session_cancel(http_session *s);
+void             http_session_interrupt(http_session *s, int on);   /* http_aborted() while on */
 /* Credentials (-H Authorization/Cookie, site headers) are only sent to the
    host of this URL; redirects and worker requests to other hosts get none.
    Set once per downloaded item; NULL = each request's own first URL. */
@@ -342,6 +358,7 @@ int  http_request(http_session *s, const char *url, const ul_headers *hd,
                   int64_t from, int64_t to, int flags, http_response *r,
                   char *err, size_t errlen);
 int  http_read(http_response *r, void *buf, DWORD len, DWORD *got);
+int              http_read_now(http_response *r, void *buf, DWORD len, DWORD *got);   /* what has arrived, without waiting for more */
 void http_close(http_response *r);
 /* counter (optional) is increased live as bytes arrive (for progress) */
 char *http_get_body(http_session *s, const char *url, const ul_headers *hd,
@@ -392,8 +409,8 @@ int ytdlp_install(http_session *s, ul_config *cfg);
    yt-dlp. `msg` gets yt-dlp's last line or the reason. */
 int ytdlp_self_update(const ul_task *t, char *msg, size_t msglen);
 
-/* U-loader's own updates (#11): the latest release on GitHub (or
-   ULOADER_UPDATE_URL, for tests). */
+/* Open Download Manager's own updates (#11): the latest release on GitHub (or
+   ODM_UPDATE_URL, for tests). */
 typedef struct {
     char    version[32];         /* "1.4.0" */
     char    page[512];           /* the release page */

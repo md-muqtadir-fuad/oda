@@ -1,5 +1,5 @@
 /*
- * U-loader - HLS (.m3u8) stream downloader.
+ * Open Download Manager - HLS (.m3u8) stream downloader.
  *
  * Picks the best quality from a master playlist, downloads the media
  * segments in parallel, decrypts AES-128 segments (Windows CNG), and joins
@@ -7,7 +7,7 @@
  * interrupted download resumes. With ffmpeg available the result is
  * remuxed to .mp4 (and separate audio renditions are merged in).
  */
-#include "uloader.h"
+#include "odm.h"
 #include <process.h>
 #include <bcrypt.h>
 #include <errno.h>

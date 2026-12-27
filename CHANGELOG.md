@@ -2,55 +2,82 @@
 
 ## Unreleased
 
+### New name
+- **U-loader is now called Open Download Manager.** The window is `odm-gui.exe` and the command line is
+  `odm` instead of `uloader`. Settings and the download list are copied from `%APPDATA%\U-loader` on the
+  first start (the old folder is left as it is), unfinished downloads resume, and the browser extension
+  stays connected. Version 1.3.0 tells you about this version and opens its download page; run the setup
+  from there once, and later updates install by themselves again.
+- **New logo** in the window, the browser extension, the setup and the website. The icon next to the clock
+  has a version for dark and one for light taskbars and changes along with Windows.
+
 ### New
-- **Leave a download to the browser** ([#18](https://github.com/md-muqtadir-fuad/uloader/issues/18)):
+- **Dark theme** ([#20](https://github.com/md-muqtadir-fuad/odm/issues/20)): the window, all dialogs,
+  messages and menus in dark. *Settings > Theme* offers Dark, Light and Same as Windows and changes the
+  open window at once. New installations start dark; existing ones stay light until you change it. The
+  button on videos follows the colors of the page.
+- **Leave a download to the browser** ([#18](https://github.com/md-muqtadir-fuad/odm/issues/18)):
   hold *Alt* while clicking and the browser keeps that one download. The extension popup can also stop
   catching for 10 minutes, or never catch from the site you are on; the list of sites is in the popup's
   settings and accepts wildcards (`*.example.com`).
-- **Antivirus check** ([#23](https://github.com/md-muqtadir-fuad/uloader/issues/23)): every finished file
+- **Antivirus check** ([#23](https://github.com/md-muqtadir-fuad/odm/issues/23)): every finished file
   goes through Windows' attachment check, so the installed antivirus scans it and it gets the "downloaded
   from the internet" mark, as files from a browser do. Windows may therefore ask before it opens a
-  downloaded program. The address kept with the file has no password or query in it.
+  downloaded program. The address kept with the file has no password or query in it. While the antivirus
+  is busy the window says *Checking for viruses*, and the next download in the queue already starts.
 
 ### Changed
-- **Safer updates** ([#23](https://github.com/md-muqtadir-fuad/uloader/issues/23)): U-loader runs a
+- **Faster downloads** ([#17](https://github.com/md-muqtadir-fuad/odm/issues/17)): a connection that has
+  finished its part now helps the one that would finish last, by the speeds measured so far, instead of
+  halving the largest part. In the project's benchmark (`tests/bench.py`, a simulated distant server) files
+  arrive about 35% sooner when the connections have very different speeds, 30% sooner from a server that only
+  allows four connections, and 12% sooner from a far-away one; with equal speeds nothing changes.
+- A connection that goes silent no longer holds up the end of a download until the network timeout: after a
+  few seconds the others take over its part.
+- When a server refuses more connections (503 or 429), the refused ones stop asking for a while instead of
+  trying again and again. When the server says how long to wait (up to 30 seconds), the program does.
+- Sites that turn away programs which call themselves a browser (403 or 429) are asked once more under the
+  program's own name.
+- YouTube: when yt-dlp is too old for a change on YouTube's side (missing qualities, or a download refused with
+  403), it is updated and the video is looked up again. The message no longer asks for Deno when Deno is there.
+- **Safer updates** ([#23](https://github.com/md-muqtadir-fuad/odm/issues/23)): Open Download Manager runs a
   downloaded setup only if its SHA-256 is the one GitHub lists for the release. Without one it opens the
   download page instead.
 
 ## 1.3.0 (2026-11-22)
 
 ### New
-- **Categories** ([#1](https://github.com/md-muqtadir-fuad/uloader/issues/1)): downloads are sorted into
+- **Categories** ([#1](https://github.com/md-muqtadir-fuad/odm/issues/1)): downloads are sorted into
   `Video`, `Music`, `Documents`, `Compressed`, `Programs` and `Pictures` folders by file type. On by
   default in the window (Settings), `--categories` on the command line. A folder you choose for one
   download is used as it is.
-- **Speed limiter** ([#2](https://github.com/md-muqtadir-fuad/uloader/issues/2)): one limit for all
+- **Speed limiter** ([#2](https://github.com/md-muqtadir-fuad/odm/issues/2)): one limit for all
   downloads together, switched on and off with the *Speed limiter* toolbar button or the tray menu.
   Running downloads follow a change at once.
-- **Video quality per download** ([#3](https://github.com/md-muqtadir-fuad/uloader/issues/3)): the
+- **Video quality per download** ([#3](https://github.com/md-muqtadir-fuad/odm/issues/3)): the
   video button's menu and the extension popup offer Best, 2160p, 1440p, 1080p, 720p, 480p, 360p and
   Audio only. Also in the Add dialog and as `-q audio` on the command line.
-- **Updates** ([#10](https://github.com/md-muqtadir-fuad/uloader/issues/10),
-  [#11](https://github.com/md-muqtadir-fuad/uloader/issues/11)): once a day U-loader checks GitHub
+- **Updates** ([#10](https://github.com/md-muqtadir-fuad/odm/issues/10),
+  [#11](https://github.com/md-muqtadir-fuad/odm/issues/11)): once a day U-loader checks GitHub
   for a new version and asks before updating; on Yes it downloads and installs silently when no
   download is running, then starts again. yt-dlp updates itself, and a video that suddenly cannot
   be found triggers a yt-dlp update and one more try. *Check for updates* in the tray menu,
   `--check-update` on the command line.
-- **Only real qualities** ([#9](https://github.com/md-muqtadir-fuad/uloader/issues/9)): the video
+- **Only real qualities** ([#9](https://github.com/md-muqtadir-fuad/odm/issues/9)): the video
   button and the popup offer only the heights the video really has.
-- **Add to browser** ([#13](https://github.com/md-muqtadir-fuad/uloader/issues/13)): on first start
+- **Add to browser** ([#13](https://github.com/md-muqtadir-fuad/odm/issues/13)): on first start
   U-loader shows how to add its browser extension (it copies the extensions page address and the
   folder) and notices when the extension connects.
-- **Smaller setup** ([#12](https://github.com/md-muqtadir-fuad/uloader/issues/12)): a 3 MB FFmpeg
+- **Smaller setup** ([#12](https://github.com/md-muqtadir-fuad/odm/issues/12)): a 3 MB FFmpeg
   built for U-loader's stream copy instead of the 217 MB full build, now under the LGPL.
 - The browser keeps a download that U-loader cannot get (for example when the site answers
   "403 Forbidden" to anything but the browser), and says why.
 
 ### Changed
-- **License** ([#8](https://github.com/md-muqtadir-fuad/uloader/issues/8)): U-loader is now under the
+- **License** ([#8](https://github.com/md-muqtadir-fuad/odm/issues/8)): U-loader is now under the
   PolyForm Noncommercial License 1.0.0 - free to use, study and change, but not for commercial
   purposes. Earlier versions were released under MIT.
-- **Minimize** ([#7](https://github.com/md-muqtadir-fuad/uloader/issues/7)) keeps the window on the
+- **Minimize** ([#7](https://github.com/md-muqtadir-fuad/odm/issues/7)) keeps the window on the
   taskbar. Only closing the window keeps U-loader running in the notification area.
 - Downloaded files are dated with the time they were downloaded, not the server's date.
 - The video button is a small "U-loader" chip (just the icon on small videos) and never wraps.

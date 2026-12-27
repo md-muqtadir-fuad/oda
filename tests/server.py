@@ -1,4 +1,4 @@
-"""U-loader test server: one HTTP server that can misbehave on purpose.
+"""Open Download Manager test server: one HTTP server that can misbehave on purpose.
 
     python -I tests/server.py PORT ROOTDIR LOGFILE
 
@@ -14,6 +14,8 @@ Paths (FILE is a file name inside ROOTDIR):
   /loop              redirects to itself forever
   /drop/FILE         ranges, but every response is cut off after 100-300 KB
   /busy/FILE         every 2nd request answers 503
+  /nobrowser/FILE    /r/FILE, but ?code=N (429) for a User-Agent that says Mozilla
+  /later/FILE        /r/FILE, but the first request answers 429 with Retry-After: 4
   /cd/FILE?name=X    Content-Disposition: attachment; filename="X"
   /cdstar/FILE?name=X  Content-Disposition with filename*=UTF-8''X
   /cdraw/FILE?h=X    Content-Disposition: X (exactly as given)
@@ -37,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, ROOT, LOG = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 _lock = threading.Lock()
+_seen = {}                    # per path: requests that hung (stuck), being answered (limit)
 _busy_counter = [0]
 
 
@@ -168,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
             # announced as GitHub does, ?sha=bad: a wrong one, ?sha=none: none)
             ver = parts[1]
             sname = q.get("setup", ["three.bin"])[0]
-            setup = ("https://evil.example/U-loader-Setup-%s.exe" % ver if q.get("evil")
+            setup = ("https://evil.example/Open-Download-Manager-Setup-%s.exe" % ver if q.get("evil")
                      else "http://127.0.0.1:%d/r/%s" % (PORT, sname))
             ssize = int(q.get("size", ["3000007"])[0])
             sha = q.get("sha", ["good"])[0]
@@ -180,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
                 "tag_name": "v" + ver, "html_url": "http://127.0.0.1:%d/page" % PORT,
                 "author": {"html_url": "https://github.com/someone"},
                 "assets": [{"name": "notes.txt", "browser_download_url": "http://127.0.0.1:%d/r/x" % PORT, "size": 1},
-                           {"name": "U-loader-Setup-%s.exe" % ver, "browser_download_url": setup, "size": ssize,
+                           {"name": "Open-Download-Manager-Setup-%s.exe" % ver, "browser_download_url": setup, "size": ssize,
                             **extra}],
             }).encode()
             return self.simple(200, body, ctype="application/json")
@@ -210,6 +213,17 @@ class Handler(BaseHTTPRequestHandler):
             if odd:
                 return self.simple(503, b"busy", extra={"Retry-After": "1"})
             return self.send_file(fpath(parts[1]), kbps=kbps)
+        if head == "nobrowser" and len(parts) == 2:
+            if "Mozilla" in (self.headers.get("User-Agent") or ""):
+                return self.simple(int(q.get("code", ["429"])[0]), b"no robots that say they are browsers")
+            return self.send_file(fpath(parts[1]), kbps=kbps)
+        if head == "later" and len(parts) == 2:
+            with _lock:
+                first = self.path not in _seen
+                _seen[self.path] = 1
+            if first:
+                return self.simple(429, b"later", extra={"Retry-After": "4"})
+            return self.send_file(fpath(parts[1]), kbps=kbps)
         if head in ("cd", "cdstar", "cdraw") and len(parts) == 2:
             name = q.get("name", ["x.bin"])[0]
             if head == "cdraw":
@@ -233,7 +247,11 @@ class Handler(BaseHTTPRequestHandler):
             h = int(q.get("h", [str(w * 9 // 16)])[0])
             # ?right=1: the player touches the right edge of the window (thumbnail grids)
             pos = "position:absolute;right:0;top:40px;" if q.get("right") else "position:relative;"
-            html = ('<html><head><title>Video page</title></head><body style="margin:40px;background:#111">'
+            # ?bg=: the page's background; "none" leaves it out; ?scheme=: its color scheme
+            bg = re.sub(r"[^a-z0-9]", "", q.get("bg", ["111111"])[0])
+            look = "" if bg == "none" else "background:#" + bg
+            scheme = re.sub(r"[^a-z ]", "", q.get("scheme", ["normal"])[0])
+            html = ('<html style="color-scheme:' + scheme + '"><head><title>Video page</title></head><body style="margin:40px;' + look + '">'
                     '<div style="' + pos + 'width:%dpx;height:%dpx">'
                     '<video id="v" src="/v/%s" style="width:%dpx;height:%dpx;background:#000" muted></video>'
                     '<div id="overlay" style="position:absolute;inset:0;background:transparent"></div>'
@@ -258,6 +276,61 @@ class Handler(BaseHTTPRequestHandler):
             if m and int(m.group(1)) > 0:
                 return self.send_file(fpath(parts[1]), cut=None, kbps=0, stall_after=65536)
             return self.send_file(fpath(parts[1]), kbps=kbps or 300)
+        if head == "drip" and len(parts) == 2:
+            # fast up to the last 24 KB of the file's first and second half, those at 1 KB/s
+            path = fpath(parts[1])
+            size = os.path.getsize(path)
+            m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "bytes=0-")
+            a, b = int(m.group(1)), int(m.group(2) or size - 1)
+            self.send_response(206)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (a, b, size))
+            self.send_header("Content-Length", str(b - a + 1))
+            self.send_header("ETag", '"drip"')
+            self.end_headers()
+            with open(path, "rb") as f:
+                f.seek(a)
+                while a <= b:
+                    slow = a % (size // 2) >= size // 2 - 24576
+                    n = min(1024 if slow else 8192, b - a + 1)
+                    try:
+                        self.wfile.write(f.read(n))
+                        self.wfile.flush()
+                    except OSError:
+                        self.close_connection = True
+                        return
+                    a += n
+                    if slow:
+                        time.sleep(1)
+            return
+        if head == "silent" and len(parts) == 2:
+            # the first answer stops after 64 KB, later requests are never answered
+            m = re.match(r"bytes=(\d+)-", self.headers.get("Range") or "")
+            if m and int(m.group(1)) > 0:
+                time.sleep(600)
+                return
+            return self.send_file(fpath(parts[1]), stall_after=65536)
+        if head == "stuck" and len(parts) == 2:
+            # one connection (the first that does not start at 0) sends 64 KB and then hangs; the others work
+            m = re.match(r"bytes=(\d+)-", self.headers.get("Range") or "")
+            with _lock:
+                hang = bool(m) and int(m.group(1)) > 0 and not _seen.get(self.path)
+                if hang:
+                    _seen[self.path] = 1
+            return self.send_file(fpath(parts[1]), kbps=0 if hang else kbps, stall_after=65536 if hang else None)
+        if head == "limit" and len(parts) == 2:
+            # at most two requests at a time, 503 for more
+            with _lock:
+                busy = _seen.get(self.path, 0) >= 2
+                if not busy:
+                    _seen[self.path] = _seen.get(self.path, 0) + 1
+            if busy:
+                return self.simple(503, b"busy")
+            try:
+                return self.send_file(fpath(parts[1]), kbps=kbps)
+            finally:
+                with _lock:
+                    _seen[self.path] -= 1
         return self.simple(404, b"unknown test path")
 
 

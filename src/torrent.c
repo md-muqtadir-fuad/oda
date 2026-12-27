@@ -1,5 +1,5 @@
 /*
- * U-loader - BitTorrent: .torrent files and magnet links (BitTorrent v1;
+ * Open Download Manager - BitTorrent: .torrent files and magnet links (BitTorrent v1;
  * hybrid v1/v2 torrents download through their v1 half).
  *
  *  - metadata: a .torrent file, or for magnet links the info dictionary
@@ -22,7 +22,7 @@
  *    (a paused magnet needs no metadata again) and the verified pieces
  */
 #define FD_SETSIZE 256
-#include "uloader.h"
+#include "odm.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <bcrypt.h>
@@ -1769,7 +1769,7 @@ static job *job_new(bt *b, int kind)
         free(c->cookies[i].name); free(c->cookies[i].value);
     }
     free(c->cookies); c->cookies = NULL; c->ncookies = 0;
-    if (!c->user_agent) c->user_agent = xstrdup(UL_NAME "/" UL_VERSION);
+    if (!c->user_agent) c->user_agent = xstrdup(UL_PRODUCT "/" UL_VERSION);
     if (c->timeout_sec <= 0 || c->timeout_sec > 20) c->timeout_sec = 20;
     return j;
 }
@@ -3979,10 +3979,12 @@ static int bt_main(bt *b)
         int bad = 0;
         if (got > 0) {
             task_set_stage(t, "%s", "checking for viruses");
+            InterlockedExchange(&t->checking, 1);
             task_progress(t);
             for (int i = 0; i < b->m.nfiles && !task_aborted(t); i++)
                 if (!b->m.files[i].pad && b->m.files[i].len > 0)
                     bad += task_scan(t, b->cfg, b->m.files[i].path, NULL);
+            InterlockedExchange(&t->checking, 0);
             task_set_stage(t, "%s", "");
         }
         return bad ? 1 : 0;

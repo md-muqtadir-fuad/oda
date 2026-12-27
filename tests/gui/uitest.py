@@ -1,10 +1,11 @@
-"""Helpers to drive and inspect the U-loader window from Python (ctypes)."""
+"""Helpers to drive and inspect the Open Download Manager window from Python (ctypes)."""
 import ctypes
 import ctypes.wintypes as W
 import hashlib
 import os
 import socket
 import subprocess
+import sys
 import time
 
 from PIL import Image
@@ -65,7 +66,11 @@ kernel32.GlobalLock.argtypes = [W.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [W.HGLOBAL]
 
-CLASS = os.environ.get("ULOADER_TEST_CLASS", "ULoaderMainWindow")   # a test build may use its own
+# the user's own program (and its earlier version, U-loader): never driven by a test
+REAL_CLASSES = ("OpenDownloadManagerMainWindow", "ULoaderMainWindow")
+CLASS = os.environ.get("ODM_TEST_CLASS") or "ODMTestWindow"  # the test build's (UL_GUI_CLASS)
+if CLASS in REAL_CLASSES:
+    sys.exit("refusing to run: ODM_TEST_CLASS names the window of the user's own Open Download Manager")
 WM_NULL, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_COMMAND, WM_COPYDATA = 0x0, 0x10, 0x100, 0x101, 0x111, 0x4A
 LVM_GETITEMCOUNT, LVM_GETSELECTEDCOUNT = 0x1004, 0x1032
 SMTO_ABORTIFHUNG = 2
@@ -109,8 +114,8 @@ def wait_for(pred, timeout, step=0.2, what="condition"):
 
 
 def real_window():
-    """The user's own U-loader window: it may watch the clipboard, so a test must leave that alone."""
-    return CLASS != "ULoaderMainWindow" and user32.FindWindowW("ULoaderMainWindow", None)
+    """The user's own Open Download Manager window: it may watch the clipboard, so a test must leave that alone."""
+    return next(filter(None, (user32.FindWindowW(c, None) for c in REAL_CLASSES)), None)
 
 
 def find_main(timeout=10):
@@ -158,7 +163,7 @@ def send_job(main, jobpath):
 
 def write_job(path, **kv):
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("U-LOADER-JOB 1\n")
+        f.write("ODM-JOB 1\n")
         for k, v in kv.items():
             f.write("%s=%s\n" % (k, v))
     return path
@@ -291,7 +296,7 @@ def read_list(datadir):
 
 def start_gui(exe, datadir, *args, env_extra=None):
     env = dict(os.environ)
-    env["ULOADER_DATA"] = datadir
+    env["ODM_DATA"] = datadir
     if env_extra:
         env.update(env_extra)
     return subprocess.Popen([exe] + list(args), env=env)

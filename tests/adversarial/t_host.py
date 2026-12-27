@@ -1,6 +1,6 @@
 """Native-messaging host (host.c) tests: plays the browser side.
-python -I t_host.py [name-substring ...]      (ULOADER_EXE must point at a v2 build)
-The "download" test spawns `uloader --job` in a new console; it is killed afterwards."""
+python -I t_host.py [name-substring ...]      (ODM_EXE must point at a v2 build)
+The "download" test spawns `odm --job` in a new console; it is killed afterwards."""
 import ctypes
 import glob
 import json
@@ -40,7 +40,7 @@ def frame(obj_or_bytes):
 
 
 def gui_running():
-    return bool(ctypes.windll.user32.FindWindowW("ULoaderMainWindow", None))
+    return any(ctypes.windll.user32.FindWindowW(c, None) for c in ("OpenDownloadManagerMainWindow", "ULoaderMainWindow"))
 
 
 def t_framing():
@@ -75,7 +75,7 @@ def t_framing():
 def t_download_action():
     """A real "download" message, as the extension sends it, with hostile values in every field."""
     if gui_running():
-        report("native host download", False, "SKIPPED: a U-loader window is running (would receive the job)")
+        report("native host download", False, "SKIPPED: an Open Download Manager window is running (would receive the job)")
         return
     d = fresh_dir("host_dl")
     srv, out = os.path.join(d, "srv"), os.path.join(d, "out")
@@ -95,7 +95,7 @@ def t_download_action():
                            {"domain": "evil.test\tTRUE", "hostOnly": False, "path": "/", "secure": False,
                             "name": "x", "value": "y"}]}
         rc, resp, err = host([frame(msg)], timeout=30)
-        # find the spawned console uloader (by its --job argument) and wait for it
+        # find the spawned console odm (by its --job argument) and wait for it
         deadline = time.time() + 25
         files = []
         while time.time() < deadline:
@@ -108,9 +108,16 @@ def t_download_action():
         after = set(glob.glob(os.path.join(tmp, "ulj*.tmp")) + glob.glob(os.path.join(tmp, "ulc*.tmp")))
         # kill any console it left open (it waits for Enter on failure)
         subprocess.call(["powershell", "-NoProfile", "-Command",
-                         "Get-CimInstance Win32_Process -Filter \"Name='uloader.exe'\" | "
+                         "Get-CimInstance Win32_Process -Filter \"Name='odm.exe'\" | "
                          "Where-Object { $_.CommandLine -like '*--job*' -and $_.ExecutablePath -like '*review-v2*' } | "
                          "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # ... and the window this download opened (only the one next to the tested exe)
+        gui = os.path.join(os.path.dirname(os.path.abspath(EXE)), "odm-gui.exe").replace("'", "''")
+        subprocess.call(["powershell", "-NoProfile", "-Command",
+                         "Get-CimInstance Win32_Process -Filter \"Name='odm-gui.exe'\" | "
+                         "Where-Object { $_.ExecutablePath -eq '%s' } | "
+                         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" % gui],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         leftovers = sorted(after - before)
         ok = (resp and '"ok":true' in resp[0] and files == ["x=y_dir=C__Windows_Temp_COM\u00b9.bin"] is False)

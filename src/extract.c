@@ -1,12 +1,12 @@
 /*
- * U-loader - video sites (YouTube, Facebook, TikTok, ... 1800+ sites).
+ * Open Download Manager - video sites (YouTube, Facebook, TikTok, ... 1800+ sites).
  *
  * Every site hides its video links differently and changes them often, so
  * the link discovery is delegated to yt-dlp (which is maintained daily).
  * yt-dlp is only asked for the direct media URLs; the actual transfer is
- * done by U-loader's own multi-connection engine.
+ * done by Open Download Manager's own multi-connection engine.
  */
-#include "uloader.h"
+#include "odm.h"
 #include <time.h>
 
 static const char *VIDEO_SITES[] = {
@@ -156,7 +156,7 @@ static char *ytdlp_command(const char *exe, const ul_config *cfg, const char *ur
     cmd_append_arg(&cmd, "-f");
     cmd_append_arg(&cmd, fmt);
     /* YouTube needs a JavaScript runtime. Hand yt-dlp the Deno we can find
-       (next to U-loader, on PATH, or installed after we started) */
+       (next to Open Download Manager, on PATH, or installed after we started) */
     char *deno = find_tool("deno.exe");
     if (deno) {
         char *rt = xasprintf("deno:%s", deno);
@@ -192,7 +192,9 @@ static char *ytdlp_command(const char *exe, const ul_config *cfg, const char *ur
 
 /* What yt-dlp's messages say about why nothing could be found. */
 typedef struct {
-    int  need_js, need_login, no_format, unsupported, geo;
+    int  need_js;            /* no JavaScript runtime */
+    int  js_failed;          /* there is one, but yt-dlp could not solve YouTube's puzzle: too old */
+    int  need_login, no_format, unsupported, geo;
     char error[400];
     char warn[3][300];
     int  nwarn;
@@ -200,8 +202,11 @@ typedef struct {
 
 static void diag_line(yt_diag *d, const char *line)
 {
-    if (str_istr(line, "JavaScript runtime") || str_istr(line, "JS runtime") ||
-        str_istr(line, "js-runtimes") || str_istr(line, "n challenge") || str_istr(line, "nsig"))
+    /* "n challenge solving failed ... Ensure you have a supported JavaScript
+       runtime" says nothing about whether there is one */
+    if (str_istr(line, "n challenge") || str_istr(line, "nsig"))
+        d->js_failed = 1;
+    else if (str_istr(line, "JavaScript runtime") || str_istr(line, "JS runtime") || str_istr(line, "js-runtimes"))
         d->need_js = 1;
     if (str_istr(line, "Sign in to confirm") || str_istr(line, "not a bot") ||
         str_istr(line, "Private video") || str_istr(line, "members-only") ||
@@ -221,6 +226,16 @@ static void diag_line(yt_diag *d, const char *line)
     }
 }
 
+/* yt-dlp says "failed" with and without a runtime: what is it here? */
+static void diag_js(yt_diag *d)
+{
+    if (!d->js_failed) return;
+    char *deno = find_tool("deno.exe");
+    if (!deno) d->need_js = 1;
+    if (d->need_js) d->js_failed = 0;
+    free(deno);
+}
+
 static void diag_report(ul_task *t, const yt_diag *d, int code)
 {
     if (d->error[0]) tlog(t, LOG_ERR, "yt-dlp: %s", d->error);
@@ -230,17 +245,20 @@ static void diag_report(ul_task *t, const yt_diag *d, int code)
     for (int i = 0; i < d->nwarn; i++) tlog(t, LOG_DIM, "  yt-dlp warning: %s", d->warn[i]);
     if (d->need_js)
         tlog(t, LOG_INFO, "  -> YouTube needs a JavaScript runtime for yt-dlp. Install Deno once:\n"
-                          "     winget install DenoLand.Deno   (or put deno.exe next to uloader.exe), then restart U-loader.");
+                          "     winget install DenoLand.Deno   (or put deno.exe next to odm.exe), then restart Open Download Manager.");
+    if (d->js_failed)
+        tlog(t, LOG_INFO, "  -> YouTube changed something this yt-dlp does not know yet. Update yt-dlp\n"
+                          "     (Settings > Install / update yt-dlp, or odm --get-ytdlp) and try again.");
     if (d->need_login)
         tlog(t, LOG_INFO, "  -> The site wants you signed in: send the link from the browser extension\n"
-                          "     (right-click > Download with U-loader) so your login cookies come along.");
-    if (d->no_format && !d->need_js && !d->need_login)
+                          "     (right-click > Download with Open Download Manager) so your login cookies come along.");
+    if (d->no_format && !d->need_js && !d->js_failed && !d->need_login)
         tlog(t, LOG_INFO, "  -> yt-dlp got no downloadable formats. Usually the fix is to update yt-dlp\n"
                           "     (Settings > Install / update yt-dlp) and to install Deno: winget install DenoLand.Deno");
     if (d->geo) tlog(t, LOG_INFO, "  -> The video may be blocked in your country.");
     if (d->unsupported) tlog(t, LOG_INFO, "  -> yt-dlp does not know this site or page.");
-    if (!d->need_js && !d->need_login && !d->no_format && !d->geo && !d->unsupported)
-        tlog(t, LOG_INFO, "  Tip: update yt-dlp (Settings > Install / update yt-dlp, or uloader --get-ytdlp).");
+    if (!d->need_js && !d->js_failed && !d->need_login && !d->no_format && !d->geo && !d->unsupported)
+        tlog(t, LOG_INFO, "  Tip: update yt-dlp (Settings > Install / update yt-dlp, or odm --get-ytdlp).");
 }
 
 /* yt-dlp may print anything it likes; only keep plain extension words */
@@ -312,13 +330,24 @@ static int parse_ulvid(char *line, yt_item *it)
     return 1;
 }
 
+static void items_free(yt_item *items, int n)
+{
+    for (int i = 0; i < n; i++) {
+        free(items[i].ext); free(items[i].vext); free(items[i].aext); free(items[i].title);
+        headers_free(&items[i].hd);
+        headers_free(&items[i].ahd);
+        for (int k = 0; k < items[i].nurls; k++) free(items[i].urls[k]);
+    }
+    free(items);
+}
+
 int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
 {
     ul_task *t = http_task(s);
     char *exe = find_tool("yt-dlp.exe");
     if (!exe) {
         tlog(t, LOG_ERR, "this link needs the site extractor (yt-dlp), which is not installed.");
-        tlog(t, LOG_INFO, "  Install it once with:   uloader --get-ytdlp   (or the button in the U-loader window)");
+        tlog(t, LOG_INFO, "  Install it once with:   odm --get-ytdlp   (or the button in the Open Download Manager window)");
         return 1;
     }
     char *ffmpeg = find_tool("ffmpeg.exe");
@@ -335,8 +364,8 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
         }
     char *jar = scoped_cookie_jar(cfg);
 
-    yt_item *items = NULL;
-    int n = 0, cap = 0, code = 0;
+    yt_item *items = NULL, *first = NULL;
+    int n = 0, cap = 0, code = 0, nfirst = 0;
     yt_diag diag;
     memset(&diag, 0, sizeof diag);
     for (int round = 0; round < 2; round++) {
@@ -344,12 +373,14 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
         /* Nothing found, and it does not look like a login wall or a
            country block: sites change, and an old yt-dlp stops finding
            videos. Update it and try once more (#10) - at most every few
-           hours, so a video that is really gone does not cause a loop. */
+           hours, so a video that is really gone does not cause a loop.
+           The same if it found the video but failed at YouTube's puzzle:
+           such links are often refused (403), and qualities are missing. */
         static volatile LONG64 last_try;
         LONG64 now = (LONG64)time(NULL);
         int outdated_look = !diag.need_login && !diag.geo &&
                             (diag.no_format || diag.unsupported || diag.error[0] || code != 0);
-        if (n > 0 || task_aborted(t) || !outdated_look || now - last_try < 6 * 3600) break;
+        if ((n > 0 ? !diag.js_failed : !outdated_look) || task_aborted(t) || now - last_try < 6 * 3600) break;
         last_try = now;
         tlog(t, LOG_DIM, "  yt-dlp may be out of date - updating it and trying again...");
         char um[300];
@@ -360,6 +391,10 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
         tlog(t, LOG_DIM, "  %s", um);
         free(fmt);
         fmt = ytdlp_format(cfg, ffmpeg != NULL);
+        first = items;                       /* still there if the second look finds nothing */
+        nfirst = n;
+        items = NULL;
+        n = cap = 0;
     }
     for (int attempt = 0; attempt < 2 && n == 0 && !task_aborted(t); attempt++) {
         if (attempt == 1) {
@@ -390,9 +425,15 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
             }
         }
         free(outp);
+        diag_js(&diag);
     }
-    if (n > 0) break;
+    if (n > 0 && !diag.js_failed) break;
     }   /* rounds */
+    if (n == 0 && nfirst) {
+        items = first;
+        n = nfirst;
+        diag.js_failed = 1;
+    } else items_free(first, nfirst);
     if (jar) { file_delete(jar); free(jar); }
     free(fmt);
     free(exe);
@@ -407,6 +448,9 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
     if (diag.need_js)
         tlog(t, LOG_WARN, "yt-dlp has no JavaScript runtime, so YouTube offers fewer/lower formats. "
                           "Install Deno for full quality: winget install DenoLand.Deno");
+    else if (diag.js_failed)
+        tlog(t, LOG_WARN, "YouTube changed something this yt-dlp does not know yet: some qualities may be missing, or "
+                          "the download may be refused (403). A newer yt-dlp usually helps (Settings > Install / update yt-dlp).");
     if (n > 1) tlog(t, LOG_INFO, "Playlist: %d videos", n);
 
     int failures = 0, rc = 0;
@@ -446,11 +490,14 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
             char *vpath = xasprintf("%s.f-video.%s", stem, it->vext);
             char *apath = xasprintf("%s.f-audio.%s", stem, it->aext);
             task_set_stage(t, "%s", "video stream");
+            int scan = cfg->scan;
+            if (ffmpeg) cfg->scan = 0;               /* the merged file is checked instead */
             rc = download_url(s, cfg, it->urls[0], vpath, &it->hd, chunk, 0);
             if (rc == 0) {
                 task_set_stage(t, "%s", "audio stream");
                 rc = download_url(s, cfg, it->urls[1], apath, it->ahd.n ? &it->ahd : &it->hd, chunk, 0);
             }
+            cfg->scan = scan;
             if (rc == 0) {
                 if (ffmpeg) {
                     tlog(t, LOG_DIM, "Merging video + audio...");
@@ -465,6 +512,10 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
                         tlog(t, LOG_OK, "Saved: %s", final);
                         rc = task_scan(t, cfg, final, it->urls[0]);
                     } else {
+                        if (!task_aborted(t)) {
+                            task_scan(t, cfg, vpath, it->urls[0]);
+                            task_scan(t, cfg, apath, it->urls[1]);
+                        }
                         tlog(t, LOG_ERR, "ffmpeg could not merge the streams; kept the separate files.");
                         rc = task_aborted(t) ? 2 : 1;
                     }
@@ -482,19 +533,13 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
         if (rc != 0) failures++;
     }
 
-    for (int i = 0; i < n; i++) {
-        free(items[i].ext); free(items[i].vext); free(items[i].aext); free(items[i].title);
-        headers_free(&items[i].hd);
-        headers_free(&items[i].ahd);
-        for (int k = 0; k < items[i].nurls; k++) free(items[i].urls[k]);
-    }
-    free(items);
+    items_free(items, n);
     free(ffmpeg);
     if (task_aborted(t)) return 2;
     return failures ? 1 : 0;
 }
 
-/* Download (or update) yt-dlp.exe next to uloader.exe. */
+/* Download (or update) yt-dlp.exe next to odm.exe. */
 int ytdlp_heights(const ul_config *cfg, const char *url, int *heights, int max, const ul_task *t,
                   char *err, size_t errlen)
 {

@@ -15,7 +15,7 @@ def setup(name):
     d = fresh_dir("yt_" + name)
     for sub in ("srv", "out", "bin", "tools", "cwd"):
         os.makedirs(os.path.join(d, sub))
-    exe = os.path.join(d, "bin", "uloader.exe")       # private copy: nothing next to it
+    exe = os.path.join(d, "bin", "odm.exe")       # private copy: nothing next to it
     shutil.copy(EXE, exe)
     return d, exe
 
@@ -140,7 +140,7 @@ def t_formats_heights():
 
 
 def t_outdated_ytdlp_updates_and_retries():
-    """a video yt-dlp can no longer find: U-loader runs yt-dlp -U and tries once more (#10);
+    """a video yt-dlp can no longer find: Open Download Manager runs yt-dlp -U and tries once more (#10);
     when -U finds nothing newer, it gives up instead of looping"""
     d, exe = setup("selfupdate")
     srv = os.path.join(d, "srv")
@@ -170,7 +170,38 @@ def t_outdated_ytdlp_updates_and_retries():
         S.stop()
 
 
-TESTS = [t_vext_traversal, t_title_newline, t_cmdline_roundtrip, t_planted_ytdlp, t_quality_args, t_formats_heights,
+def t_unsolved_puzzle_updates_ytdlp():
+    """yt-dlp finds the video but cannot solve YouTube's puzzle although Deno is there: update yt-dlp and look
+    again; with nothing newer, take what was found - and never tell the user to install Deno"""
+    puzzle = ("WARNING: [youtube] x: n challenge solving failed: Some formats may be missing. "
+              "Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.\n")
+    for newer in (True, False):
+        d, exe = setup("puzzle_%s" % newer)
+        srv = os.path.join(d, "srv")
+        make_file_fast(os.path.join(srv, "v.bin"), 5000, 7)
+        S = Server(srv)
+        try:
+            upd = os.path.join(d, "update.txt")
+            open(upd, "w").write("Updated yt-dlp to stable@2099.01.01 from yt-dlp/yt-dlp\n" if newer else
+                                 "yt-dlp is up to date (stable@2099.01.01 from yt-dlp/yt-dlp)\n")
+            out2 = os.path.join(d, "ytout2.txt")
+            open(out2, "wb").write(ulvid([S.url("/f/v.bin")], ext="bin", title="second", vid="1").encode())
+            env = env_with_fake(d, puzzle + ulvid([S.url("/f/v.bin")], ext="bin", title="first", vid="1"),
+                                {"FAKE_YTDLP_UPDATE_OUT": upd, "FAKE_YTDLP_OUT2": out2})
+            shutil.copy(FAKE, os.path.join(d, "tools", "deno.exe"))
+            out = os.path.join(d, "out")
+            rc, o, el, to = run(["--ytdlp", "-d", out, "https://www.youtube.com/watch?v=x"], os.path.join(d, "cwd"), 60,
+                                env=env, exe=exe)
+            files = os.listdir(out) if os.path.isdir(out) else None
+            report("unsolved YouTube puzzle, %s yt-dlp" % ("a newer" if newer else "no newer"),
+                   rc == 0 and files == ["second [1].bin" if newer else "first [1].bin"] and
+                   "nstall Deno" not in o and ("A newer yt-dlp usually helps" in o) == (not newer),
+                   "rc=%s files=%s %s" % (rc, files, tail(o, 3)))
+        finally:
+            S.stop()
+
+
+TESTS = [t_unsolved_puzzle_updates_ytdlp, t_vext_traversal, t_title_newline, t_cmdline_roundtrip, t_planted_ytdlp, t_quality_args, t_formats_heights,
          t_outdated_ytdlp_updates_and_retries]
 
 if __name__ == "__main__":

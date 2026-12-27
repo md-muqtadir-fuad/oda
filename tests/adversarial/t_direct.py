@@ -1,7 +1,7 @@
 """Direct-download (engine.c / http.c / main.c) adversarial tests.
 
 python -I t_direct.py [test-name-substring ...]
-env ULOADER_EXE overrides the binary (default review-v1\\uloader.exe).
+env ODM_EXE overrides the binary (default review-v1\\odm.exe).
 """
 import os
 import subprocess
@@ -26,7 +26,7 @@ def setup(name, files):
 
 
 def kill_after(args, cwd, seconds):
-    """start uloader, hard-kill it (TerminateProcess) after `seconds`"""
+    """start odm, hard-kill it (TerminateProcess) after `seconds`"""
     p = subprocess.Popen([EXE] + args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL)
     try:

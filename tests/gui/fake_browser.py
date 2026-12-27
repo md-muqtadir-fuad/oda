@@ -1,5 +1,5 @@
 """Acts like a browser talking to the native host: puts itself into a kill-on-close
-job object (no breakaway allowed), runs uloader.exe as the native messaging host and
+job object (no breakaway allowed), runs odm.exe as the native messaging host and
 sends one or more messages. Prints each JSON reply on its own line.
 
     python -I fake_browser.py HOST_EXE JSON [JSON ...]

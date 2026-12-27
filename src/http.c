@@ -1,10 +1,10 @@
 /*
- * U-loader - HTTP(S) client built on WinHTTP (ships with Windows; handles
+ * Open Download Manager - HTTP(S) client built on WinHTTP (ships with Windows; handles
  * TLS and proxies without any third-party library). Redirects are followed
  * here, not by WinHTTP, so cookies are only ever sent to the hosts they
  * belong to. ftp:// URLs are handed to ftp.c behind the same interface.
  */
-#include "uloader.h"
+#include "odm.h"
 #include <errno.h>
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
@@ -43,6 +43,7 @@ typedef struct {
 struct http_session {
     HINTERNET        h;          /* shared, see shared_session() */
     int              own_h;      /* 1 = not shared: closed with the session */
+    volatile LONG    interrupt;  /* http_session_interrupt() */
     int              timeout_ms;
     const ul_config *cfg;
     ul_task         *task;
@@ -287,7 +288,8 @@ void http_session_free(http_session *s)
 
 ul_task         *http_task(http_session *s) { return s->task; }
 const ul_config *http_cfg(http_session *s)  { return s->cfg; }
-int              http_aborted(http_session *s) { return task_aborted(s->task); }
+int              http_aborted(http_session *s) { return s->interrupt || task_aborted(s->task); }
+void             http_session_interrupt(http_session *s, int on) { InterlockedExchange(&s->interrupt, on); }
 
 /* Header values arrive as UTF-16 widened from raw bytes; for
    Content-Disposition / Location recover UTF-8 when possible. */
@@ -324,7 +326,7 @@ static char *query_header(HINTERNET h, DWORD what, int raw)
     return r;
 }
 
-/* ULOADER_HTTP_TRACE=<file>: log every exchange (headers exactly as WinHTTP
+/* ODM_HTTP_TRACE=<file>: log every exchange (headers exactly as WinHTTP
    sent them, and the server's answer). Cookie / Authorization / Set-Cookie
    values are blanked, so the log can be shared when reporting a problem. */
 static void trace_exchange(HINTERNET h, const char *url)
@@ -334,7 +336,7 @@ static void trace_exchange(HINTERNET h, const char *url)
     static CRITICAL_SECTION lock;
     if (InterlockedCompareExchange(&checked, 1, 0) == 0) {
         InitializeCriticalSection(&lock);
-        DWORD n = GetEnvironmentVariableA("ULOADER_HTTP_TRACE", tpath, sizeof tpath);
+        DWORD n = GetEnvironmentVariableA("ODM_HTTP_TRACE", tpath, sizeof tpath);
         if (!n || n >= sizeof tpath) tpath[0] = 0;
         InterlockedExchange(&checked, 2);
     }
@@ -519,6 +521,13 @@ static int request_once(http_session *s, const char *url, const ul_headers *hd,
     WinHttpQueryHeaders(r->hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         WINHTTP_HEADER_NAME_BY_INDEX, &st, &sz, WINHTTP_NO_HEADER_INDEX);
     r->status = (int)st;
+    r->retry_after = 0;
+    if (st == 429 || st == 503) {
+        char *ra = query_header(r->hRequest, WINHTTP_QUERY_RETRY_AFTER, 0);
+        int sec = ra ? atoi(ra) : 0;                 /* a date instead of seconds counts as "does not say" */
+        if (sec > 0 && !strchr(ra, ':')) r->retry_after = sec;
+        free(ra);
+    }
 
     char *cl = query_header(r->hRequest, WINHTTP_QUERY_CONTENT_LENGTH, 0);
     if (cl) {
@@ -648,6 +657,28 @@ int http_read(http_response *r, void *buf, DWORD len, DWORD *got)
     /* closed by a pause: the handle is gone, never pass it to WinHTTP again */
     if (live_cancelled(r)) { SetLastError(ERROR_WINHTTP_OPERATION_CANCELLED); return -1; }
     return WinHttpReadData(r->hRequest, buf, len, got) ? 0 : -1;
+}
+
+/* http_read() returns when `len` bytes are there - on a slow connection
+   that can take minutes. This one waits for the first bytes only, then goes
+   on while data keeps coming quickly, for a tenth of a second at most. */
+int http_read_now(http_response *r, void *buf, DWORD len, DWORD *got)
+{
+    if (r->ftp) return ftp_read(r, buf, len, got);
+    double t0 = now_sec();
+    *got = 0;
+    while (*got < len) {
+        DWORD there = 0, n = 0;
+        if (live_cancelled(r)) { SetLastError(ERROR_WINHTTP_OPERATION_CANCELLED); return *got ? 0 : -1; }
+        if (!WinHttpQueryDataAvailable(r->hRequest, &there)) return *got ? 0 : -1;    /* the next call reports it */
+        if (!there) break;                                                            /* the end */
+        if (live_cancelled(r)) { SetLastError(ERROR_WINHTTP_OPERATION_CANCELLED); return *got ? 0 : -1; }
+        if (!WinHttpReadData(r->hRequest, (char *)buf + *got, there < len - *got ? there : len - *got, &n))
+            return *got ? 0 : -1;
+        *got += n;
+        if (!n || n < 4096 || now_sec() - t0 > 0.1) break;
+    }
+    return 0;
 }
 
 void http_close(http_response *r)

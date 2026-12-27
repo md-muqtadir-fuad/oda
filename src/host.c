@@ -1,16 +1,16 @@
 /*
- * U-loader - browser integration.
+ * Open Download Manager - browser integration.
  *
- * The browser extension talks to "uloader.exe" through Chrome/Edge native
+ * The browser extension talks to "odm.exe" through Chrome/Edge native
  * messaging: the browser starts us with "chrome-extension://<id>/" as the
  * first argument and exchanges length-prefixed JSON on stdin/stdout.
  * A download request becomes a job file that is handed to the running
- * U-loader window (WM_COPYDATA), or to a newly started one.
+ * Open Download Manager window (WM_COPYDATA), or to a newly started one.
  *
- * Only the U-loader extension (fixed ID below) may talk to this host: the
+ * Only the Open Download Manager extension (fixed ID below) may talk to this host: the
  * browser enforces "allowed_origins" from the manifest we register.
  */
-#include "uloader.h"
+#include "odm.h"
 #include <process.h>
 #include <ole2.h>
 #include <exdisp.h>
@@ -22,10 +22,10 @@
 #define MAX_MSG   (4u << 20)
 
 static const wchar_t *BROWSER_KEYS[] = {
-    L"Software\\Google\\Chrome\\NativeMessagingHosts\\" L"com.uloader.host",
-    L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\" L"com.uloader.host",
-    L"Software\\Chromium\\NativeMessagingHosts\\" L"com.uloader.host",
-    L"Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\" L"com.uloader.host",
+    L"Software\\Google\\Chrome\\NativeMessagingHosts\\",
+    L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\",
+    L"Software\\Chromium\\NativeMessagingHosts\\",
+    L"Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\",
 };
 
 /* ------------------------------------------------------------------ */
@@ -266,7 +266,7 @@ static const char *deliver_job(const char *job)
     return via;
 }
 
-/* Before taking a download over from the browser: can U-loader really get
+/* Before taking a download over from the browser: can Open Download Manager really get
    it? Asks for the first byte with the browser's cookies, referer and
    identity. A refusal (403, 401...) or a web page instead of the file
    (a login wall) means "no" - the browser then keeps its own download. */
@@ -296,7 +296,7 @@ static int verify_download(const char *url, const char *ref, const char *ua, con
             if (page && ok == 0 && (r.status == 200 || r.status == 206))
                 snprintf(err, errlen, "the server sent a web page instead of the file (sign-in needed?)");
             else if (!ok)
-                snprintf(err, errlen, "the server refused U-loader (HTTP %d)", r.status);
+                snprintf(err, errlen, "the server refused Open Download Manager (HTTP %d)", r.status);
             http_close(&r);
         }
         http_session_free(s);
@@ -396,7 +396,7 @@ static void handle(const char *msg, sbuf *resp)
                 /* the browser keeps this download */
                 if (cookies) file_delete(cookies);
                 sb_puts(resp, "{\"ok\":false,\"error\":");
-                json_put_string(resp, verr[0] ? verr : "U-loader cannot get this file");
+                json_put_string(resp, verr[0] ? verr : "Open Download Manager cannot get this file");
                 sb_printf(resp, ",\"status\":%d}", status);
                 free(verify); free(mode); free(ref); free(ua); free(name); free(dir);
                 free(conn); free(qual); free(cookies); free(url);
@@ -414,7 +414,7 @@ static void handle(const char *msg, sbuf *resp)
             } else {
                 if (job) file_delete(job);
                 if (cookies) file_delete(cookies);
-                sb_puts(resp, "{\"ok\":false,\"error\":\"could not start U-loader\"}");
+                sb_puts(resp, "{\"ok\":false,\"error\":\"could not start Open Download Manager\"}");
             }
             free(job); free(mode); free(ref); free(ua); free(name); free(dir);
             free(conn); free(qual); free(cookies);
@@ -436,7 +436,7 @@ static void handle(const char *msg, sbuf *resp)
             free(gui);
             free(dir);
         }
-        sb_puts(resp, ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"U-loader window not found\"}");
+        sb_puts(resp, ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"Open Download Manager window not found\"}");
     } else {
         sb_puts(resp, "{\"ok\":false,\"error\":\"unknown action\"}");
     }
@@ -467,30 +467,13 @@ int native_host_main(void)
 /* ------------------------------------------------------------------ */
 /* registration (per user, no admin rights needed)                     */
 /* ------------------------------------------------------------------ */
-int host_install(int uninstall)
+/* one connection: its description file, and where each browser finds it */
+static int host_register(const char *name, const char *manifest, const char *self)
 {
-    char *dir = exe_dir();
-    char *manifest = path_join(dir, "uloader-host.json");
-    char *self = exe_path();
-    int rc = 0;
-
-    if (!uninstall && !self) {
-        /* the browser needs the full path; a bare "uloader.exe" would be
-           looked up in the browser's own folder */
-        ul_log(LOG_ERR, "cannot find the path of uloader.exe - browser integration not installed.");
-        rc = 1;
-        goto done;
-    }
-    if (uninstall) {
-        for (size_t i = 0; i < sizeof BROWSER_KEYS / sizeof *BROWSER_KEYS; i++)
-            RegDeleteKeyW(HKEY_CURRENT_USER, BROWSER_KEYS[i]);
-        file_delete(manifest);
-        ul_log(LOG_OK, "Browser integration removed.");
-        goto done;
-    }
-
     sbuf js = { 0 };
-    sb_puts(&js, "{\n  \"name\": \"" UL_HOST_NAME "\",\n  \"description\": \"U-loader download manager\",\n  \"path\": ");
+    sb_puts(&js, "{\n  \"name\": ");
+    json_put_string(&js, name);
+    sb_puts(&js, ",\n  \"description\": \"Open Download Manager\",\n  \"path\": ");
     json_put_string(&js, self);
     sb_puts(&js, ",\n  \"type\": \"stdio\",\n  \"allowed_origins\": [\"chrome-extension://" UL_EXT_ID "/\"]\n}\n");
     FILE *f = fopen_u8(manifest, "wb");
@@ -500,22 +483,61 @@ int host_install(int uninstall)
     if (!wok) {
         ul_log(LOG_ERR, "cannot write %s", manifest);
         file_delete(manifest);
-        rc = 1;
-        goto done;
+        return -1;
     }
-
     wchar_t *wm = u8_to_w(manifest);
     int okc = 0;
     for (size_t i = 0; i < sizeof BROWSER_KEYS / sizeof *BROWSER_KEYS; i++) {
+        wchar_t key[256];
+        swprintf(key, 256, L"%ls%hs", BROWSER_KEYS[i], name);
         HKEY hk;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, BROWSER_KEYS[i], 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
             if (RegSetValueExW(hk, NULL, 0, REG_SZ, (const BYTE *)wm, (DWORD)((wcslen(wm) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS)
                 okc++;
             RegCloseKey(hk);
         }
     }
     free(wm);
-    if (!okc) { ul_log(LOG_ERR, "could not register with any browser"); rc = 1; goto done; }
+    if (!okc) { ul_log(LOG_ERR, "could not register with any browser"); return -1; }
+    return 0;
+}
+
+static void host_unregister(const char *name, const char *manifest)
+{
+    for (size_t i = 0; i < sizeof BROWSER_KEYS / sizeof *BROWSER_KEYS; i++) {
+        wchar_t key[256];
+        swprintf(key, 256, L"%ls%hs", BROWSER_KEYS[i], name);
+        RegDeleteKeyW(HKEY_CURRENT_USER, key);
+    }
+    file_delete(manifest);
+}
+
+int host_install(int uninstall)
+{
+    char *dir = exe_dir();
+    char *manifest = path_join(dir, "odm-host.json"), *old = path_join(dir, OLD_HOST_JSON);
+    char *self = exe_path();
+    int rc = 0;
+
+    if (uninstall) {
+        host_unregister(UL_HOST_NAME, manifest);
+        host_unregister(OLD_HOST_NAME, old);
+        ul_log(LOG_OK, "Browser integration removed.");
+        goto done;
+    }
+    if (!self) {
+        /* the browser needs the full path; a bare "odm.exe" would be
+           looked up in the browser's own folder */
+        ul_log(LOG_ERR, "cannot find the path of odm.exe - browser integration not installed.");
+        rc = 1;
+        goto done;
+    }
+    /* under the old name too: a browser that has not reloaded the extension
+       since the program was called U-loader still asks for it */
+    if (host_register(UL_HOST_NAME, manifest, self) != 0 || host_register(OLD_HOST_NAME, old, self) != 0) {
+        rc = 1;
+        goto done;
+    }
 
     char *ext = path_join(dir, "extension");
     ul_log(LOG_OK, "Browser integration registered for Chrome, Edge, Brave and Chromium.");
@@ -523,11 +545,12 @@ int host_install(int uninstall)
     ul_log(LOG_INFO, "  1. Open  chrome://extensions  (Edge: edge://extensions)");
     ul_log(LOG_INFO, "  2. Turn on \"Developer mode\"");
     ul_log(LOG_INFO, "  3. Click \"Load unpacked\" and choose:  %s", dir_exists(ext) ? ext : "the 'extension' folder");
-    ul_log(LOG_DIM, "\nTo remove it later:  uloader --uninstall");
+    ul_log(LOG_DIM, "\nTo remove it later:  odm --uninstall");
     free(ext);
 done:
     free(dir);
     free(manifest);
+    free(old);
     free(self);
     return rc;
 }

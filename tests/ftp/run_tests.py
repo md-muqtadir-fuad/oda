@@ -1,11 +1,11 @@
-"""FTP test matrix for U-loader (Python 3.8, stdlib only).
+"""FTP test matrix for Open Download Manager (Python 3.8, stdlib only).
 
     python -I run_tests.py                 all local tests
     python -I run_tests.py basic drop_fin  only these
     python -I run_tests.py real            public-server sanity check (needs internet)
     python -I run_tests.py --list
 
-Uses uloader.exe and ftpserver.py next to this script (ULOADER_EXE overrides
+Uses odm.exe and ftpserver.py next to this script (ODM_EXE overrides
 the exe), test files in ./root, scratch output in ./work.
 """
 import ctypes
@@ -18,7 +18,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXE = os.environ.get("ULOADER_EXE") or os.path.join(HERE, "uloader.exe")
+EXE = os.environ.get("ODM_EXE") or os.path.join(HERE, "odm.exe")
 SERVER = os.path.join(HERE, "ftpserver.py")
 ROOT = os.path.join(HERE, "root")
 WORK = os.path.join(HERE, "work")
@@ -127,9 +127,9 @@ def clean(out):
 
 
 def spawn_console(args, cwd, logpath):
-    """uloader in its own (hidden) console, so a real Ctrl+C can be sent to it."""
+    """odm in its own (hidden) console, so a real Ctrl+C can be sent to it."""
     # "Ignore Ctrl+C" is inherited by child processes; when this runner was
-    # started from a tool that set it, uloader would never see the Ctrl+C.
+    # started from a tool that set it, odm would never see the Ctrl+C.
     ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
     si = subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW

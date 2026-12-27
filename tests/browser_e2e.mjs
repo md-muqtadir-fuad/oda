@@ -5,17 +5,17 @@
 // Starts the browser with a throw-away profile and the extension loaded,
 // then drives it over the DevTools protocol:
 //   1. the extension loads with the expected fixed ID
-//   2. it reaches uloader.exe over native messaging (ping only: no side effects)
+//   2. it reaches odm.exe over native messaging (ping only: no side effects)
 //   3. "download" through the extension reaches the hand-over point
 //   4. a video playing in a page is detected (badge list)
-//   5. a normal browser download is taken over (U-loader says yes) ...
-//   6. ... and kept by the browser when U-loader refuses it (e.g. HTTP 403)
+//   5. a normal browser download is taken over (Open Download Manager says yes) ...
+//   6. ... and kept by the browser when Open Download Manager refuses it (e.g. HTTP 403)
 //   7. downloads left to the browser (#18): Alt+click (one download only, real
 //      clicks only), a listed site, the 10-minute pause, and their popup controls
 // Every job goes to the extension's test sink (chrome.storage.local
-// __uloader_test_*): nothing ever reaches a real U-loader window, and the
+// __odm_test_*): nothing ever reaches a real Open Download Manager window, and the
 // browser saves into <out dir>, never the user's Downloads folder.
-// The ping needs `uloader --install`. Node 22+ (global WebSocket).
+// The ping needs `odm --install`. Node 22+ (global WebSocket).
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,8 +44,9 @@ const proc = spawn(browser, [
   "--no-first-run", "--no-default-browser-check", "--autoplay-policy=no-user-gesture-required",
   "about:blank",
 ], { stdio: "ignore",
-  // the native host the browser starts keeps its data in the test profile, never %APPDATA%\U-loader
-  env: { ...process.env, ULOADER_DATA: join(profile, "uloader-data") } });
+  // the native host the browser starts keeps its data in the test profile, never %APPDATA%\Open Download Manager
+  // (ULOADER_DATA: the same for an installed U-loader 1.3.0, which the extension falls back to)
+  env: { ...process.env, ODM_DATA: join(profile, "odm-data"), ULOADER_DATA: join(profile, "odm-data") } });
 
 async function json(path) {
   const r = await fetch(`http://127.0.0.1:${port}${path}`);
@@ -113,22 +114,21 @@ try {
     await ext.eval("1 + 1", 5000);
   }
 
-  // the extension's test sink: jobs are recorded, nothing reaches a real U-loader
-  await ext.eval(`chrome.storage.local.set({ __uloader_test_sink: true, __uloader_test_jobs: [],
-                                             __uloader_test_reply: null, capture: true }).then(() => true)`);
-  const jobsSent = () => ext.eval(`chrome.storage.local.get({ __uloader_test_jobs: [] }).then((x) => x.__uloader_test_jobs)`);
-  const sinkOn = await ext.eval(`chrome.storage.local.get("__uloader_test_sink").then((x) => x.__uloader_test_sink === true)`);
-  ok("test sink is on (nothing can reach a real U-loader)", sinkOn);
+  // the extension's test sink: jobs are recorded, nothing reaches a real Open Download Manager
+  await ext.eval(`chrome.storage.local.set({ __odm_test_sink: true, __odm_test_jobs: [],
+                                             __odm_test_reply: null, capture: true }).then(() => true)`);
+  const jobsSent = () => ext.eval(`chrome.storage.local.get({ __odm_test_jobs: [] }).then((x) => x.__odm_test_jobs)`);
+  const sinkOn = await ext.eval(`chrome.storage.local.get("__odm_test_sink").then((x) => x.__odm_test_sink === true)`);
+  ok("test sink is on (nothing can reach a real Open Download Manager)", sinkOn);
   if (!sinkOn) throw new Error("refusing to continue without the test sink");
 
   const browserWs = await new CDP(version.webSocketDebuggerUrl).open();
 
-  const ping = await ext.eval(`new Promise(r => chrome.runtime.sendNativeMessage("com.uloader.host", {action:"ping"},
-      x => r(x || {ok:false, error: chrome.runtime.lastError && chrome.runtime.lastError.message})))`);
+  const ping = await ext.eval(`native({ action: "ping" })`);
   ok("native messaging ping", ping?.ok === true, JSON.stringify(ping));
 
   const link = base + "/r/three.bin";
-  const job = await ext.eval(`sendToUloader({ url: ${JSON.stringify(link)}, mode: "direct" })`);
+  const job = await ext.eval(`sendToOdm({ url: ${JSON.stringify(link)}, mode: "direct" })`);
   const sent = await jobsSent();
   ok("download through the extension reaches the hand-over", job?.ok === true && sent.some((j) => j.url === link && j.mode === "direct"),
      JSON.stringify(sent));
@@ -166,7 +166,7 @@ try {
   };
   const note = direct ? " (handler called directly)" : "";
 
-  // 5. U-loader takes it: the browser's copy is cancelled and erased
+  // 5. Open Download Manager takes it: the browser's copy is cancelled and erased
   const last = await capture(captureName);
   const sentCap = (await jobsSent()).find((j) => j.url.endsWith("/r/" + captureName));
   ok("extension took over the browser download" + note, last?.ok && sentCap?.verify === true,
@@ -175,8 +175,8 @@ try {
   ok("browser's own copy cancelled", Array.isArray(items) && !items.some((d) => d.state === "complete"),
      JSON.stringify((items || []).map((d) => d.state)));
 
-  // 6. U-loader refuses (the server said 403 to it): the browser keeps its download
-  await ext.eval(`chrome.storage.local.set({ __uloader_test_reply: { ok: false, error: "refused", status: 403 } }).then(() => true)`);
+  // 6. Open Download Manager refuses (the server said 403 to it): the browser keeps its download
+  await ext.eval(`chrome.storage.local.set({ __odm_test_reply: { ok: false, error: "refused", status: 403 } }).then(() => true)`);
   const refused = await capture("three.bin");
   ok("refused hand-over is reported" + note, refused && refused.ok === false && refused.status === 403, JSON.stringify(refused));
   if (!direct) {
@@ -186,7 +186,7 @@ try {
   ok("every job went to the test sink", (await jobsSent()).length >= 3);
 
   // 7. left to the browser (#18). The capture handler is asked directly: did it take the file?
-  await ext.eval(`chrome.storage.local.set({ __uloader_test_reply: null, skipSites: "" }).then(() => true)`);
+  await ext.eval(`chrome.storage.local.set({ __odm_test_reply: null, skipSites: "" }).then(() => true)`);
   const link7 = base + "/r/three.bin";
   const takes = async (over = {}) => {
     const n = (await jobsSent()).length;
@@ -280,7 +280,7 @@ try {
   ok("... until catching is switched on again", await takes());
   popup.close();
   page.close();
-  await ext.eval(`chrome.storage.local.set({ __uloader_test_sink: false, __uloader_test_reply: null }).then(() => true)`);
+  await ext.eval(`chrome.storage.local.set({ __odm_test_sink: false, __odm_test_reply: null }).then(() => true)`);
   browserWs.close();
   ext.close();
 } catch (e) {

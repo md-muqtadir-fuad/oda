@@ -1,4 +1,4 @@
-"""BitTorrent test lab for U-loader (Python 3.8, stdlib only).
+"""BitTorrent test lab for Open Download Manager (Python 3.8, stdlib only).
 
   python -I btlab.py mkdata DIR                      sample files (odd sizes, nested, unicode, empty file)
   python -I btlab.py mktorrent SRC OUT.torrent [--plen N] [--tracker URL]... [--name NAME]
@@ -11,7 +11,7 @@ import hashlib, json, os, random, socket, socketserver, struct, subprocess, sys,
 import http.server, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXE = os.path.join(HERE, 'uloader.exe')
+EXE = os.path.join(HERE, 'odm.exe')
 SENDCTRLC = os.path.join(os.path.dirname(HERE), 'tools', 'sendctrlc.exe')
 
 # ---------------------------------------------------------------- bencode
@@ -261,7 +261,7 @@ class Seeder(threading.Thread):
             their_md = 0
             theirs = set(); asked = set(); choked = True
             if self.mode == 'leech':
-                c.sendall(struct.pack('>IB', 1, 2))          # interested in what uloader has
+                c.sendall(struct.pack('>IB', 1, 2))          # interested in what odm has
 
             def ask_more():
                 if choked:
@@ -476,7 +476,7 @@ TOR = os.path.join(LAB, 'torrents')
 HTTP_PORT, UDP_PORT = 18680, 18681
 RESULTS = []
 
-def run_uloader(args, out_dir, log, wait=True, timeout=300):
+def run_odm(args, out_dir, log, wait=True, timeout=300):
     import ctypes
     # the tool that started us may run us with Ctrl+C ignored, which children inherit
     ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
@@ -598,7 +598,7 @@ def scenario_setup():
 def sc_single(ih):
     out = fresh(os.path.join(LAB, 'out-single')); log = os.path.join(LAB, 'single.log'); open(log, 'w').close()
     t0 = time.time()
-    p = run_uloader([os.path.join(TOR, 'single.torrent')], out, log)
+    p = run_odm([os.path.join(TOR, 'single.torrent')], out, log)
     record('single-file .torrent exit code', p.returncode == 0, 'rc=%s in %.1fs' % (p.returncode, time.time() - t0))
     check_files('single-file .torrent content', os.path.join(TOR, 'single.torrent'), out, os.path.join(DATA, 'single', 'big file.bin'))
     left = [f for f in os.listdir(out) if f.endswith(('.ulbt', '.tmp'))]
@@ -606,18 +606,18 @@ def sc_single(ih):
     ann = read_json(os.path.join(LAB, 'announces.json'))
     ok = any(a['ih'] == ih['single'] and a['event'] == 'started' and a['port'] == '6881' for a in ann)
     record('HTTP tracker got the binary info_hash right', ok, 'ih=%s' % ih['single'][:16])
-    p = run_uloader([os.path.join(TOR, 'single.torrent')], out, log)
+    p = run_odm([os.path.join(TOR, 'single.torrent')], out, log)
     record('rerun of a finished torrent', p.returncode == 0 and 'Already downloaded' in logtext(log), 'rc=%s' % p.returncode)
 
 def sc_multi(ih):
     out = fresh(os.path.join(LAB, 'out-multi')); log = os.path.join(LAB, 'multi.log'); open(log, 'w').close()
-    p = run_uloader([os.path.join(TOR, 'multi.torrent')], out, log)
+    p = run_odm([os.path.join(TOR, 'multi.torrent')], out, log)
     record('multi-file .torrent via UDP tracker exit code', p.returncode == 0, 'rc=%s' % p.returncode)
     check_files('multi-file .torrent content', os.path.join(TOR, 'multi.torrent'), out, os.path.join(DATA, 'multi', 'Album \u0995\u09be\u099c'))
 
 def sc_http_torrent(ih):
     out = fresh(os.path.join(LAB, 'out-http')); log = os.path.join(LAB, 'http.log'); open(log, 'w').close()
-    p = run_uloader(['http://127.0.0.1:%d/files/multi.torrent' % HTTP_PORT], out, log)
+    p = run_odm(['http://127.0.0.1:%d/files/multi.torrent' % HTTP_PORT], out, log)
     record('.torrent fetched over HTTP exit code', p.returncode == 0, 'rc=%s' % p.returncode)
     check_files('.torrent fetched over HTTP content', os.path.join(TOR, 'multi.torrent'), out, os.path.join(DATA, 'multi', 'Album \u0995\u09be\u099c'))
 
@@ -625,7 +625,7 @@ def sc_magnet(ih):
     out = fresh(os.path.join(LAB, 'out-magnet')); log = os.path.join(LAB, 'magnet.log'); open(log, 'w').close()
     mag = 'magnet:?xt=urn:btih:%s&dn=magnet-payload.bin&tr=%s' % (ih['magnet'], urllib.parse.quote('http://127.0.0.1:%d/announce' % HTTP_PORT, safe=''))
     t0 = time.time()
-    p = run_uloader([mag], out, log)
+    p = run_odm([mag], out, log)
     txt = logtext(log)
     record('magnet (metadata via ut_metadata) exit code', p.returncode == 0 and 'metadata received' in txt,
            'rc=%s in %.1fs' % (p.returncode, time.time() - t0))
@@ -634,7 +634,7 @@ def sc_magnet(ih):
 def sc_badmeta(ih):
     out = fresh(os.path.join(LAB, 'out-badmeta')); log = os.path.join(LAB, 'badmeta.log'); open(log, 'w').close()
     mag = 'magnet:?xt=urn:btih:%s&tr=%s' % (ih['badmeta'], urllib.parse.quote('http://127.0.0.1:%d/announce' % HTTP_PORT, safe=''))
-    p = run_uloader([mag], out, log)
+    p = run_odm([mag], out, log)
     txt = logtext(log)
     record('magnet: bad metadata rejected, good metadata used', p.returncode == 0 and 'does not match the info-hash' in txt
            and 'banned peer 127.0.0.1:18570' in txt, 'rc=%s' % p.returncode)
@@ -655,7 +655,7 @@ def wait_progress(out, lo, timeout=60):
 def sc_pause(ih):
     out = fresh(os.path.join(LAB, 'out-pause')); log = os.path.join(LAB, 'pause.log'); open(log, 'w').close()
     tor = os.path.join(TOR, 'slow.torrent')
-    p = run_uloader([tor], out, log, wait=False)
+    p = run_odm([tor], out, log, wait=False)
     fr = wait_progress(out, 0.25)
     t0 = time.time()
     rc = ctrl_c(p)
@@ -668,7 +668,7 @@ def sc_pause(ih):
     fr2, st = state_progress(out)
     record('pause with real Ctrl+C', p.returncode == 2 and dt < 2.0 and st is not None,
            'progress before=%.0f%% rc=%s exit after %.2fs, state %s at %.0f%%' % ((fr or 0) * 100, p.returncode, dt, st, (fr2 or 0) * 100))
-    p = run_uloader([tor], out, log)
+    p = run_odm([tor], out, log)
     txt = logtext(log)
     record('resume after Ctrl+C', p.returncode == 0 and 'resuming at' in txt, 'rc=%s' % p.returncode)
     check_files('content after pause/resume', tor, out, os.path.join(DATA, 'slow', 'slow.bin'))
@@ -679,13 +679,13 @@ def sc_pause(ih):
 def sc_kill(ih):
     out = fresh(os.path.join(LAB, 'out-kill')); log = os.path.join(LAB, 'kill.log'); open(log, 'w').close()
     tor = os.path.join(TOR, 'slow.torrent')
-    p = run_uloader([tor], out, log, wait=False)
+    p = run_odm([tor], out, log, wait=False)
     fr = wait_progress(out, 0.3)
     time.sleep(1.3)                       # mid-flight, between state saves
     p.kill(); p.wait(); p.logf.close()
     fr2, st = state_progress(out)
     record('hard kill mid-download', st is not None, 'state %s at %.0f%% (seen %.0f%%)' % (st, (fr2 or 0) * 100, (fr or 0) * 100))
-    p = run_uloader([tor], out, log)
+    p = run_odm([tor], out, log)
     txt = logtext(log)
     record('resume after hard kill', p.returncode == 0 and 'resuming at' in txt, 'rc=%s' % p.returncode)
     check_files('content after kill/resume', tor, out, os.path.join(DATA, 'slow', 'slow.bin'))
@@ -694,7 +694,7 @@ def sc_magnet_pause(ih):
     """pause a magnet after the metadata arrived; the rerun must not need metadata again"""
     out = fresh(os.path.join(LAB, 'out-magnet-pause')); log = os.path.join(LAB, 'magnet-pause.log'); open(log, 'w').close()
     mag = 'magnet:?xt=urn:btih:%s&tr=%s' % (ih['magnet'], urllib.parse.quote('http://127.0.0.1:%d/announce' % HTTP_PORT, safe=''))
-    p = run_uloader([mag], out, log, wait=False)
+    p = run_odm([mag], out, log, wait=False)
     fr = wait_progress(out, 0.1)
     ctrl_c(p)
     try:
@@ -703,7 +703,7 @@ def sc_magnet_pause(ih):
         p.kill(); p.wait()
     p.logf.close()
     n1 = logtext(log).count('metadata received')
-    p = run_uloader([mag], out, log)
+    p = run_odm([mag], out, log)
     txt = logtext(log)
     record('magnet pause/resume keeps the metadata', p.returncode == 0 and txt.count('metadata received') == n1 == 1 and 'resuming at' in txt,
            'rc=%s, metadata fetched %d time(s)' % (p.returncode, txt.count('metadata received')))
@@ -712,7 +712,7 @@ def sc_magnet_pause(ih):
 def sc_corrupt(ih):
     out = fresh(os.path.join(LAB, 'out-corrupt')); log = os.path.join(LAB, 'corrupt.log'); open(log, 'w').close()
     tor = os.path.join(TOR, 'corrupt.torrent')
-    p = run_uloader([tor], out, log)
+    p = run_odm([tor], out, log)
     txt = logtext(log)
     stats = read_json(os.path.join(LAB, 'seeders.json'))
     ev = [s for s in stats if s['port'] == 18550][0]
@@ -724,7 +724,7 @@ def sc_corrupt(ih):
 def sc_garbage(ih):
     out = fresh(os.path.join(LAB, 'out-garbage')); log = os.path.join(LAB, 'garbage.log'); open(log, 'w').close()
     tor = os.path.join(TOR, 'garbage.torrent')
-    p = run_uloader([tor], out, log)
+    p = run_odm([tor], out, log)
     txt = logtext(log)
     record('malformed tracker replies are survived', p.returncode == 0 and txt.count('invalid reply from the tracker') >= 2 and 'tracker says' in txt,
            'rc=%s; %s' % (p.returncode, ' | '.join(l.strip() for l in txt.splitlines() if 'tracker' in l)))
@@ -735,7 +735,7 @@ def sc_hostile(ih):
     out = os.path.join(base, 'a', 'b', 'out'); os.makedirs(out)
     log = os.path.join(LAB, 'hostile.log'); open(log, 'w').close()
     tor = os.path.join(TOR, 'hostile.torrent')
-    p = run_uloader([tor], out, log)
+    p = run_odm([tor], out, log)
     escaped = []
     for root, dirs, files in os.walk(base):
         for f in files:
@@ -756,7 +756,7 @@ def sc_nopeers(ih):
     fake = hashlib.sha1(b'nobody has this %f' % time.time()).hexdigest()
     mag = 'magnet:?xt=urn:btih:%s&tr=%s' % (fake, urllib.parse.quote('http://127.0.0.1:%d/announce' % HTTP_PORT, safe=''))
     t0 = time.time()
-    p = run_uloader([mag], out, log, timeout=400)
+    p = run_odm([mag], out, log, timeout=400)
     txt = logtext(log)
     record('no peers: clean failure', p.returncode == 1 and ('no peers found' in txt or 'could send this torrent' in txt),
            'rc=%s after %.0fs: %s' % (p.returncode, time.time() - t0, [l for l in txt.splitlines() if 'Error' in l]))
@@ -785,10 +785,10 @@ def read_state(out_dir):
     return None
 
 def real(src, out, target_mb, limit_s=900):
-    """run uloader on a real torrent, send Ctrl+C after target_mb verified"""
+    """run odm on a real torrent, send Ctrl+C after target_mb verified"""
     os.makedirs(out, exist_ok=True)
     log = os.path.join(out, '..', os.path.basename(out) + '.log')
-    p = run_uloader([src], out, log, wait=False)
+    p = run_odm([src], out, log, wait=False)
     t0 = time.time(); got = 0
     while time.time() - t0 < limit_s and p.poll() is None:
         time.sleep(1)

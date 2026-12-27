@@ -1,5 +1,5 @@
 /*
- * U-loader - the window.
+ * Open Download Manager - the window.
  *
  * Plain Win32 + common controls v6 (visual styles and Per-Monitor-V2 DPI
  * awareness come from the manifest embedded by gui.rc).
@@ -13,10 +13,10 @@
  * (a stuck engine worker could still reference the task), so no pointer
  * handed to a thread or posted in a message can dangle.
  *
- *   uloader-gui.exe [--job FILE] [--tray] [LINK ...]
+ *   odm-gui.exe [--job FILE] [--tray] [LINK ...]
  */
 #define COBJMACROS
-#include "uloader.h"
+#include "odm.h"
 #include <windowsx.h>
 #include <commctrl.h>
 #include <shellapi.h>
@@ -26,6 +26,7 @@
 #include <process.h>
 #include <time.h>
 #include "gui_res.h"
+#include "theme.h"
 
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -40,7 +41,7 @@
 #define WM_APP_DROP      (WM_APP + 4)   /* lParam: malloc'ed UTF-8 links     */
 #define WM_APP_SELCHANGE (WM_APP + 5)
 #define WM_APP_SHOW      (WM_APP + 7)   /* host.c: "show yourself"           */
-#define WM_APP_TESTDPI   (WM_APP + 9)   /* tests only (ULOADER_TEST_DPI set): act as if the DPI became wParam */
+#define WM_APP_TESTDPI   (WM_APP + 9)   /* tests only (ODM_TEST_DPI set): act as if the DPI became wParam */
 #define WM_APP_COLSIZED  (WM_APP + 10)  /* the user resized column wParam */
 #define WM_APP_UPDATE    (WM_APP + 11)  /* lParam: malloc'ed upd_job (a check finished) */
 #define WM_APP_UPDREADY  (WM_APP + 12)  /* wParam 1 = the new setup is downloaded */
@@ -57,24 +58,24 @@
 #define ID_LOG       14
 
 #define LOG_LINES    300
-#define DETAIL_CLASS L"ULoaderDetailPane"
+#define DETAIL_CLASS L"OpenDownloadManagerDetailPane"
 
-/* colors */
-#define C_TEXT    RGB(0x1B, 0x1B, 0x1B)
-#define C_TEXT2   RGB(0x3C, 0x3C, 0x3C)
-#define C_DIM     RGB(0x6E, 0x6E, 0x6E)
-#define C_FAINT   RGB(0x9A, 0x9A, 0x9A)
-#define C_LINE    RGB(0xE1, 0xE1, 0xE1)
-#define C_FRAME   RGB(0xD6, 0xD6, 0xD6)
-#define C_PANEL   RGB(0xF6, 0xF6, 0xF6)
-#define C_WHITE   RGB(0xFF, 0xFF, 0xFF)
-#define C_TRACK   RGB(0xE3, 0xE3, 0xE3)
-#define C_BLUE    RGB(0x00, 0x78, 0xD4)
-#define C_GREEN   RGB(0x10, 0x89, 0x3E)
-#define C_AMBER   RGB(0xC8, 0x7A, 0x00)
-#define C_RED     RGB(0xC4, 0x2B, 0x1C)
-#define C_GRAY    RGB(0x8C, 0x8C, 0x8C)
-#define C_SEL     RGB(0xCC, 0xE8, 0xFF)
+/* colors: of the theme in use (theme.h) */
+#define C_TEXT    (g_pal->text)
+#define C_TEXT2   (g_pal->text2)
+#define C_DIM     (g_pal->dim)
+#define C_FAINT   (g_pal->faint)
+#define C_LINE    (g_pal->line)
+#define C_FRAME   (g_pal->frame)
+#define C_PANEL   (g_pal->panel)
+#define C_BASE    (g_pal->base)
+#define C_TRACK   (g_pal->track)
+#define C_BLUE    (g_pal->blue)
+#define C_GREEN   (g_pal->green)
+#define C_AMBER   (g_pal->amber)
+#define C_RED     (g_pal->red)
+#define C_GRAY    (g_pal->gray)
+#define C_SEL     (g_pal->sel)
 
 /* ------------------------------------------------------------------ */
 /* types                                                               */
@@ -133,7 +134,8 @@ typedef struct {
     int   cats;              /* sort into Video\, Music\ ... (#1) */
     int   limit_on;          /* speed limiter: limit_kb for all downloads together (#2) */
     int   updates;           /* check for updates automatically (#10, #11) */
-    int   browser_guide;     /* show "Add U-loader to your browser" until it is done (#13) */
+    int   theme;             /* THEME_DARK, THEME_LIGHT, THEME_SYSTEM (#20) */
+    int   browser_guide;     /* show "Add Open Download Manager to your browser" until it is done (#13) */
     long long update_checked;   /* last automatic check, unix time */
     int   has_place, pl, pt, pr, pb, pmax;
     int   detail_h;          /* 96-dpi pixels */
@@ -203,6 +205,8 @@ static const IID IID_IDropTarget_       = { 0x00000122, 0x0000, 0x0000, { 0xc0, 
 static const int  QUALITY_VALUES[] = { 0, 2160, 1440, 1080, 720, 480, 360, UL_AUDIO_ONLY };
 static const wchar_t *QUALITY_NAMES[] = { L"Best available", L"2160p (4K)", L"1440p", L"1080p",
                                           L"720p", L"480p", L"360p", L"Audio only" };
+static const char    *THEME_KEYS[THEME_COUNT]  = { "dark", "light", "windows" };     /* settings.txt */
+static const wchar_t *THEME_NAMES[THEME_COUNT] = { L"Dark", L"Light", L"Same as Windows" };
 static const wchar_t *MODE_NAMES[] = { L"Auto (detect)", L"Direct file", L"Video page (yt-dlp)" };
 
 /* forward declarations */
@@ -213,6 +217,13 @@ static void update_toolbar(void);
 static void update_status(void);
 static double g_status_note_until;     /* a status-bar note shows until then */
 static void open_add_dialog(const char *prefill, int topmost);
+static void apply_theme(void);
+
+/* MessageBoxW in Open Download Manager's theme */
+static int msgbox(HWND owner, const wchar_t *text, const wchar_t *title, UINT flags)
+{
+    return theme_message(owner, text, title, flags, g_font, g_dpi);
+}
 static void do_exit(void);
 static void update_try_install(void);
 static void start_update_check(int manual);
@@ -222,7 +233,7 @@ static void layout(void);
 /* ------------------------------------------------------------------ */
 /* small helpers                                                       */
 /* ------------------------------------------------------------------ */
-/* Optional trace of UI decisions: set ULOADER_TRACE=<file> (diagnostics). */
+/* Optional trace of UI decisions: set ODM_TRACE=<file> (diagnostics). */
 static FILE *g_trace;
 
 static void trace(const char *fmt, ...) __attribute__((format(gnu_printf, 1, 2)));
@@ -487,7 +498,8 @@ static void status_text(const item *it, char *buf, size_t n)
         else snprintf(buf, n, "Error");
         break;
     default:
-        if (it->pausing) snprintf(buf, n, "Pausing...");
+        if (!strcmp(it->stage, "checking for viruses")) snprintf(buf, n, "Checking for viruses...");
+        else if (it->pausing) snprintf(buf, n, "Pausing...");
         else if (!strcmp(it->stage, "finding video")) snprintf(buf, n, "Finding video...");
         else if (!strcmp(it->stage, "merging")) snprintf(buf, n, "Merging...");
         else if (!strcmp(it->stage, "joining")) snprintf(buf, n, "Joining...");
@@ -511,11 +523,11 @@ static COLORREF state_color(const item *it)       /* bar / map fill */
 static COLORREF state_text_color(const item *it)
 {
     switch (it->state) {
-    case TS_DONE:   return RGB(0x0E, 0x7A, 0x36);
-    case TS_ERROR:  return C_RED;
-    case TS_PAUSED: return RGB(0x9A, 0x5B, 0x00);
+    case TS_DONE:   return g_pal->ok_text;
+    case TS_ERROR:  return g_pal->err_text;
+    case TS_PAUSED: return g_pal->warn_text;
     case TS_QUEUED: return C_DIM;
-    default:        return RGB(0x00, 0x5F, 0xB8);
+    default:        return g_pal->run_text;
     }
 }
 
@@ -544,22 +556,7 @@ static void fmt_added(int64_t t, char *buf, size_t n)
 static const char *data_dir(void)
 {
     if (g_datadir) return g_datadir;
-    wchar_t buf[MAX_PATH * 2];
-    DWORD n = GetEnvironmentVariableW(L"ULOADER_DATA", buf, MAX_PATH * 2);   /* tests / portable use */
-    if (n && n < MAX_PATH * 2) {
-        g_datadir = w_to_u8(buf);
-    } else {
-        n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH * 2);
-        if (n && n < MAX_PATH * 2) {
-            char *a = w_to_u8(buf);
-            g_datadir = path_join(a, "U-loader");
-            free(a);
-        } else {
-            char *d = exe_dir();
-            g_datadir = path_join(d, "U-loader-data");
-            free(d);
-        }
-    }
+    g_datadir = odm_data_dir();
     dir_create(g_datadir);
     return g_datadir;
 }
@@ -634,6 +631,7 @@ static void settings_defaults(settings *s)
     s->cats = 1;
     s->updates = 1;
     s->browser_guide = 1;
+    s->theme = THEME_DARK;
     s->clip = 1;
     s->tray = 1;
     s->detail_h = 250;
@@ -648,6 +646,7 @@ static void settings_load(void)
     char *data = read_file(path, &len);
     free(path);
     if (!data) return;
+    g_set.theme = THEME_LIGHT;       /* settings from before there was a dark theme keep their look */
     char *cur = data;
     int saw_limiter = 0;
     while (*cur) {
@@ -680,6 +679,9 @@ static void settings_load(void)
         else if (!strcmp(k, "speed_limiter")) { g_set.limit_on = atoi(v) != 0; saw_limiter = 1; }
         else if (!strcmp(k, "categories")) g_set.cats = atoi(v) != 0;
         else if (!strcmp(k, "updates")) g_set.updates = atoi(v) != 0;
+        else if (!strcmp(k, "theme")) {
+            for (int t = 0; t < THEME_COUNT; t++) if (!strcmp(v, THEME_KEYS[t])) g_set.theme = t;
+        }
         else if (!strcmp(k, "browser_guide")) g_set.browser_guide = atoi(v) != 0;
         else if (!strcmp(k, "update_checked")) g_set.update_checked = _strtoi64(v, NULL, 10);
         else if (!strncmp(k, "cat.", 4)) {             /* cat.Video=mp4 mkv ... (file types per folder) */
@@ -739,7 +741,7 @@ static void settings_save(void)
     char *path, *tmp;
     FILE *f = begin_write("settings.txt", &path, &tmp);
     if (!f) return;
-    fputs("# U-loader window settings\n", f);
+    fputs("# Open Download Manager window settings\n", f);
     put_kv(f, "dir", g_set.dir);
     fprintf(f, "connections=%d\nmax_active=%d\nspeed_limit_kb=%d\nspeed_limiter=%d\ncategories=%d\n"
                "clipboard=%d\ntray=%d\ntray_hint=%d\ndetail=%d\n",
@@ -747,6 +749,7 @@ static void settings_save(void)
             g_set.clip, g_set.tray, g_set.tray_hint, g_set.detail_h);
     fprintf(f, "updates=%d\nupdate_checked=%lld\nbrowser_guide=%d\n", g_set.updates, g_set.update_checked,
             g_set.browser_guide);
+    fprintf(f, "theme=%s\n", THEME_KEYS[g_set.theme]);
     for (int c = 0; c < UL_NCATS; c++) {               /* only lists the user changed */
         char *e = category_exts(c);
         if (strcmp(e, category_default_exts(c)) != 0) fprintf(f, "cat.%s=%s\n", category_name(c), e);
@@ -982,7 +985,7 @@ static void save_list(void)
         if (g_hwnd && !g_exiting) SetTimer(g_hwnd, TIMER_SAVE, 2000, NULL);     /* try again */
         return;
     }
-    fputs("ULOADER-LIST 1\n", f);
+    fputs("ODM-LIST 1\n", f);
     for (int i = 0; i < g_n; i++) {
         item *it = g_items[i];
         int st = it->state;          /* anything but done/error comes back paused */
@@ -1087,7 +1090,7 @@ static void load_list(void)
     }
     free(path);
     if (!data) return;
-    if (strncmp(data, "ULOADER-LIST 1", 14) != 0) { free(data); return; }
+    if (strncmp(data, "ODM-LIST 1", 10) != 0 && strncmp(data, OLD_LIST_MAGIC, strlen(OLD_LIST_MAGIC)) != 0) { free(data); return; }
     record r;
     memset(&r, 0, sizeof r);
     record_clear(&r);
@@ -1275,7 +1278,11 @@ static void schedule(void)
 {
     if (g_exiting) return;
     int active = 0;
-    for (int i = 0; i < g_n; i++) if (g_items[i]->thread) active++;
+    /* one that only waits for the antivirus does not keep the next from starting
+       (up to 8: a long list of small files must not pile up) */
+    int checking = 0;
+    for (int i = 0; i < g_n; i++)
+        if (g_items[i]->thread && (!g_items[i]->t->checking || ++checking > 8)) active++;
     for (int i = 0; i < g_n && active < g_set.max_active; i++) {
         item *it = g_items[i];
         if (it->state == TS_QUEUED && !it->thread) {
@@ -1586,6 +1593,28 @@ static void tray_base(NOTIFYICONDATAW *nid)
     nid->uID = 1;
 }
 
+/* the tray icon that shows up on the taskbar's color; call again when it may have changed */
+static void tray_pick_icon(void)
+{
+    static int shown = -1;
+    int dark = theme_taskbar_is_dark(), px = GetSystemMetrics(SM_CXSMICON);
+    if (dark == shown) return;
+    HICON ic = LoadImageW(g_inst, MAKEINTRESOURCEW(dark ? IDI_TRAY_DARK : IDI_TRAY_LIGHT), IMAGE_ICON, px, px, 0);
+    if (!ic) return;
+    HICON old = g_icon_tray;
+    g_icon_tray = ic;
+    shown = dark;
+    trace("tray icon for a %s taskbar", dark ? "dark" : "light");
+    if (g_tray_added) {
+        NOTIFYICONDATAW nid;
+        tray_base(&nid);
+        nid.uFlags = NIF_ICON;
+        nid.hIcon = ic;
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+    if (old) DestroyIcon(old);
+}
+
 static void tray_add(void)
 {
     NOTIFYICONDATAW nid;
@@ -1593,7 +1622,7 @@ static void tray_add(void)
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = g_icon_tray;
-    lstrcpynW(nid.szTip, L"U-loader", 128);
+    lstrcpynW(nid.szTip, L"Open Download Manager", 128);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
         nid.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
@@ -1651,7 +1680,7 @@ static void hide_to_tray(void)
     ShowWindow(g_hwnd, SW_HIDE);
     if (!g_set.tray_hint) {
         g_set.tray_hint = 1;
-        tray_balloon(L"U-loader is still running",
+        tray_balloon(L"Open Download Manager is still running",
                      "Downloads continue in the background. Click this icon to open the window, "
                      "or right-click it and choose Exit to quit.", NIIF_INFO);
         settings_save();
@@ -1960,23 +1989,23 @@ static const struct {
     int cmd;
     wchar_t glyph;
     const wchar_t *text, *tip;
-    COLORREF color;
+    COLORREF color, dark;        /* the glyph in the light and in the dark theme */
 } TOOLS[] = {
-    { IDM_ADD,        0xE710, L"Add link",    L"Add a download (Ctrl+N)",               RGB(0x00, 0x67, 0xC0) },
-    { 0, 0, NULL, NULL, 0 },
-    { IDM_RESUME,     0xE768, L"Resume",      L"Resume the selected downloads",         RGB(0x10, 0x7C, 0x10) },
-    { IDM_PAUSE,      0xE769, L"Pause",       L"Pause the selected downloads",          RGB(0xB8, 0x6E, 0x00) },
-    { IDM_PAUSEALL,   0xE71A, L"Pause all",   L"Pause every download",                  RGB(0xB8, 0x6E, 0x00) },
-    { 0, 0, NULL, NULL, 0 },
+    { IDM_ADD,        0xE710, L"Add link",    L"Add a download (Ctrl+N)",               RGB(0x00, 0x67, 0xC0), RGB(0x5C, 0xAE, 0xFF) },
+    { 0, 0, NULL, NULL, 0, 0 },
+    { IDM_RESUME,     0xE768, L"Resume",      L"Resume the selected downloads",         RGB(0x10, 0x7C, 0x10), RGB(0x5C, 0xC8, 0x6E) },
+    { IDM_PAUSE,      0xE769, L"Pause",       L"Pause the selected downloads",          RGB(0xB8, 0x6E, 0x00), RGB(0xF0, 0xAE, 0x4A) },
+    { IDM_PAUSEALL,   0xE71A, L"Pause all",   L"Pause every download",                  RGB(0xB8, 0x6E, 0x00), RGB(0xF0, 0xAE, 0x4A) },
+    { 0, 0, NULL, NULL, 0, 0 },
     { IDM_DELETE,     0xE74D, L"Delete",      L"Remove from the list (Del); Shift+Del also deletes the file",
-                                                                                         RGB(0xC4, 0x2B, 0x1C) },
-    { 0, 0, NULL, NULL, 0 },
-    { IDM_OPEN,       0xE8E5, L"Open",        L"Open the downloaded file (Enter)",      RGB(0x00, 0x67, 0xC0) },
-    { IDM_OPENFOLDER, 0xE838, L"Open folder", L"Show the file in its folder",           RGB(0xB0, 0x80, 0x00) },
-    { 0, 0, NULL, NULL, 0 },
+                      RGB(0xC4, 0x2B, 0x1C), RGB(0xFF, 0x7E, 0x6E) },
+    { 0, 0, NULL, NULL, 0, 0 },
+    { IDM_OPEN,       0xE8E5, L"Open",        L"Open the downloaded file (Enter)",      RGB(0x00, 0x67, 0xC0), RGB(0x5C, 0xAE, 0xFF) },
+    { IDM_OPENFOLDER, 0xE838, L"Open folder", L"Show the file in its folder",           RGB(0xB0, 0x80, 0x00), RGB(0xE8, 0xC2, 0x4A) },
+    { 0, 0, NULL, NULL, 0, 0 },
     { IDM_LIMITER,    0xE916, L"Speed limiter", L"Limit the total speed of all downloads (the value is in Settings)",
-                                                                                         RGB(0x6B, 0x3F, 0xA0) },
-    { IDM_SETTINGS,   0xE713, L"Settings",    L"Settings, browser integration and yt-dlp", RGB(0x55, 0x55, 0x55) },
+                      RGB(0x6B, 0x3F, 0xA0), RGB(0xC0, 0x98, 0xF0) },
+    { IDM_SETTINGS,   0xE713, L"Settings",    L"Settings, browser integration and yt-dlp", RGB(0x55, 0x55, 0x55), RGB(0xC4, 0xC4, 0xC4) },
 };
 #define NTOOLS ((int)(sizeof TOOLS / sizeof *TOOLS))
 
@@ -2005,8 +2034,8 @@ static void create_toolbar(void)
         g_il_tb_dis = ImageList_Create(sz, sz, ILC_COLOR32, NTOOLS, 0);
         for (int i = 0; i < NTOOLS; i++) {
             if (!TOOLS[i].cmd) continue;
-            HICON a = glyph_icon(gf, TOOLS[i].glyph, sz, TOOLS[i].color);
-            HICON d = glyph_icon(gf, TOOLS[i].glyph, sz, RGB(0xB8, 0xB8, 0xB8));
+            HICON a = glyph_icon(gf, TOOLS[i].glyph, sz, theme_is_dark() ? TOOLS[i].dark : TOOLS[i].color);
+            HICON d = glyph_icon(gf, TOOLS[i].glyph, sz, g_pal->disabled);
             ImageList_AddIcon(g_il_tb, a);
             ImageList_AddIcon(g_il_tb_dis, d);
             DestroyIcon(a);
@@ -2042,6 +2071,7 @@ static void create_toolbar(void)
     }
     SendMessageW(g_tb, TB_ADDBUTTONSW, NTOOLS, (LPARAM)bt);
     SendMessageW(g_tb, TB_AUTOSIZE, 0, 0);
+    theme_control((HWND)SendMessageW(g_tb, TB_GETTOOLTIPS, 0, 0));
 }
 
 static void set_tool(int cmd, int on)
@@ -2090,7 +2120,7 @@ static void create_list(void)
                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | LVS_REPORT | LVS_OWNERDATA |
                            LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
                            0, 0, 0, 0, g_hwnd, (HMENU)(INT_PTR)ID_LIST, g_inst, NULL);
-    SetWindowTheme(g_lv, L"Explorer", NULL);
+    theme_list(g_lv);
     ListView_SetExtendedListViewStyle(g_lv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP |
                                             LVS_EX_LABELTIP);
     SendMessageW(g_lv, WM_SETFONT, (WPARAM)g_font, FALSE);
@@ -2182,7 +2212,7 @@ static void draw_progress(HDC dc, const RECT *cell, const item *it)
     if (fx > bar.left) {
         saved = SaveDC(dc);
         IntersectClipRect(dc, bar.left, bar.top, fx, bar.bottom);
-        SetTextColor(dc, C_WHITE);
+        SetTextColor(dc, g_pal->on_bar);
         tr = bar;
         DrawTextW(dc, w, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         RestoreDC(dc, saved);
@@ -2190,15 +2220,30 @@ static void draw_progress(HDC dc, const RECT *cell, const item *it)
     SelectObject(dc, of);
 }
 
+static int list_selected(int i) { return (ListView_GetItemState(g_lv, i, LVIS_SELECTED) & LVIS_SELECTED) != 0; }
+
 static LRESULT list_customdraw(NMLVCUSTOMDRAW *cd)
 {
     switch (cd->nmcd.dwDrawStage) {
     case CDDS_PREPAINT:
         return CDRF_NOTIFYITEMDRAW;
     case CDDS_ITEMPREPAINT:
+        /* Windows' dark selection is a bright blue the progress bar vanishes in: our own */
+        if (theme_is_dark() && list_selected((int)cd->nmcd.dwItemSpec)) {
+            RECT r;
+            if (ListView_GetItemRect(g_lv, (int)cd->nmcd.dwItemSpec, &r, LVIR_BOUNDS)) fill(cd->nmcd.hdc, &r, C_SEL);
+            cd->nmcd.uItemState &= ~(UINT)CDIS_SELECTED;
+            cd->clrTextBk = C_SEL;
+        }
         return CDRF_NOTIFYSUBITEMDRAW | CDRF_NOTIFYPOSTPAINT;
     case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
         int i = (int)cd->nmcd.dwItemSpec;
+        if (theme_is_dark()) {
+            int sel = list_selected(i);
+            cd->nmcd.uItemState &= ~(UINT)CDIS_SELECTED;
+            cd->clrTextBk = sel ? C_SEL : C_BASE;
+            if (sel) { cd->clrText = C_TEXT; return CDRF_NEWFONT; }
+        }
         cd->clrText = cd->iSubItem == COL_NAME ? C_TEXT : C_TEXT2;
         if (cd->iSubItem == COL_STATUS && i >= 0 && i < g_n) cd->clrText = state_text_color(g_items[i]);
         if (cd->iSubItem == COL_ADDED) cd->clrText = C_DIM;
@@ -2206,7 +2251,13 @@ static LRESULT list_customdraw(NMLVCUSTOMDRAW *cd)
     }
     case CDDS_ITEMPOSTPAINT: {
         int i = (int)cd->nmcd.dwItemSpec;
-        RECT r;
+        RECT r, l;
+        if (theme_is_dark() && i >= 0 && i < g_n && list_selected(i) &&
+            ListView_GetItemRect(g_lv, i, &r, LVIR_ICON) && ListView_GetItemRect(g_lv, i, &l, LVIR_LABEL)) {
+            RECT cell = { r.left, r.top, l.left, r.bottom };       /* the icon came on the normal background */
+            fill(cd->nmcd.hdc, &cell, C_SEL);
+            ImageList_Draw(g_il_files, icon_for(g_items[i]), cd->nmcd.hdc, r.left, r.top, ILD_TRANSPARENT);
+        }
         if (i >= 0 && i < g_n && ListView_GetSubItemRect(g_lv, i, COL_PROGRESS, LVIR_BOUNDS, &r))
             draw_progress(cd->nmcd.hdc, &r, g_items[i]);
         return CDRF_DODEFAULT;
@@ -2273,7 +2324,7 @@ static void open_item(item *it)
     if (!it || it->state != TS_DONE) return;
     if (!it->path || !file_exists(it->path)) {
         modal_begin();                 /* no tray "Exit" underneath the message box */
-        MessageBoxW(g_hwnd, L"The file was moved or deleted.", L"U-loader", MB_OK | MB_ICONINFORMATION);
+        msgbox(g_hwnd, L"The file was moved or deleted.", L"Open Download Manager", MB_OK | MB_ICONINFORMATION);
         modal_end();
         return;
     }
@@ -2388,7 +2439,7 @@ static void delete_selected(int with_files)
         }
         msg[399] = 0;
         modal_begin();
-        int r = MessageBoxW(g_hwnd, msg, L"U-loader", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
+        int r = msgbox(g_hwnd, msg, L"Open Download Manager", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
         modal_end();
         if (r != IDOK || g_exiting) { free(sel); return; }
         /* the selection may have changed meanwhile: keep only items still listed */
@@ -2554,7 +2605,7 @@ static void detail_paint(HWND hwnd)
 
         /* the engine's last message: "Done: 30 MB in 4.5s", a warning, or the error */
         snprintf(buf, sizeof buf, "%s", it->status[0] && strcmp(it->status, "Paused") ? it->status : dash);
-        detail_field(dc, x1, y, lw, W - pad, labels[8], buf, it->state == TS_ERROR ? C_RED : C_TEXT, DT_END_ELLIPSIS);
+        detail_field(dc, x1, y, lw, W - pad, labels[8], buf, it->state == TS_ERROR ? g_pal->err_text : C_TEXT, DT_END_ELLIPSIS);
         y += rh;
 
         detail_field(dc, x1, y, lw, W - pad, labels[6], it->t->url, C_TEXT, DT_END_ELLIPSIS);
@@ -2665,7 +2716,7 @@ static void log_draw(const DRAWITEMSTRUCT *d)
     HDC dc = d->hDC;
     RECT r = d->rcItem;
     int sel = (d->itemState & ODS_SELECTED) != 0;
-    fill(dc, &r, sel ? C_SEL : C_WHITE);
+    fill(dc, &r, sel ? C_SEL : C_BASE);
     int n = (int)SendMessageW(g_log, LB_GETTEXTLEN, d->itemID, 0);
     if (n <= 0) return;
     wchar_t *w = xcalloc((size_t)n + 1, sizeof(wchar_t));
@@ -2685,10 +2736,10 @@ static void log_draw(const DRAWITEMSTRUCT *d)
     }
     COLORREF c = C_TEXT;
     switch (kind) {
-    case LOG_ERR:  c = C_RED; break;
-    case LOG_WARN: c = RGB(0x9A, 0x5B, 0x00); break;
-    case LOG_OK:   c = RGB(0x0E, 0x7A, 0x36); break;
-    case LOG_HEAD: c = RGB(0x00, 0x5F, 0xB8); break;
+    case LOG_ERR:  c = g_pal->err_text; break;
+    case LOG_WARN: c = g_pal->warn_text; break;
+    case LOG_OK:   c = g_pal->ok_text; break;
+    case LOG_HEAD: c = g_pal->run_text; break;
     case LOG_DIM:  c = C_DIM; break;
     default: break;
     }
@@ -2728,7 +2779,7 @@ static LRESULT CALLBACK detail_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                 WS_CHILD | WS_VSCROLL | WS_TABSTOP | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
                                 LBS_NOINTEGRALHEIGHT | LBS_EXTENDEDSEL | LBS_WANTKEYBOARDINPUT | LBS_NOTIFY,
                                 0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_LOG, g_inst, NULL);
-        SetWindowTheme(g_log, L"Explorer", NULL);
+        theme_control(g_log);
         SendMessageW(g_log, WM_SETFONT, (WPARAM)g_font_mono, FALSE);
         return 0;
     case WM_SIZE:
@@ -2747,7 +2798,7 @@ static LRESULT CALLBACK detail_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         log_draw((const DRAWITEMSTRUCT *)lp);
         return TRUE;
     case WM_CTLCOLORLISTBOX:
-        return (LRESULT)GetStockObject(WHITE_BRUSH);
+        return (LRESULT)theme_brush(C_BASE);
     case WM_VKEYTOITEM:
         if (LOWORD(wp) == 'C' && GetKeyState(VK_CONTROL) < 0) { log_copy(0); return -2; }
         return -1;
@@ -2878,7 +2929,7 @@ static void paint_bg(HDC dc)
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     RECT r = { 0, 0, rc.right, g_tb_area };
-    fill(dc, &r, C_WHITE);
+    fill(dc, &r, C_BASE);
     RECT l = { 0, g_tb_area, rc.right, g_tb_area + 1 };
     fill(dc, &l, C_LINE);
     if (g_split_rc.bottom > g_split_rc.top) {
@@ -2930,9 +2981,9 @@ static void update_status(void)
     if (wcscmp(wb, last_b)) { SendMessageW(g_sb, SB_SETTEXTW, 1, (LPARAM)wb); wcscpy(last_b, wb); }
 
     char tip[128];
-    if (active) snprintf(tip, sizeof tip, "U-loader\n%d downloading \xC2\xB7 %s/s", active, fmt_size(speed, s, sizeof s));
-    else if (queued) snprintf(tip, sizeof tip, "U-loader\n%d queued", queued);
-    else snprintf(tip, sizeof tip, "U-loader");
+    if (active) snprintf(tip, sizeof tip, "Open Download Manager\n%d downloading \xC2\xB7 %s/s", active, fmt_size(speed, s, sizeof s));
+    else if (queued) snprintf(tip, sizeof tip, "Open Download Manager\n%d queued", queued);
+    else snprintf(tip, sizeof tip, "Open Download Manager");
     wchar_t wt[128];
     u8w(tip, wt, 128);
     if (wcscmp(wt, last_tip)) { tray_tip(wt); wcscpy(last_tip, wt); }
@@ -2952,15 +3003,17 @@ static void on_tick(void)
         item *it = g_gone[i];
         if (it->thread && WaitForSingleObject(it->thread, 0) == WAIT_OBJECT_0) task_finished(it);
     }
-    int any_running = 0;
+    int any_running = 0, checking = 0;
     for (int i = 0; i < g_n; i++) {
         item *it = g_items[i];
         if (it->thread) any_running = 1;
+        if (it->thread && it->t->checking) checking = 1;
         if (snap_update(it)) {
             ListView_RedrawItems(g_lv, i, i);
             if (it == g_detail_item) g_detail_dirty = 1;
         }
     }
+    if (checking) schedule();
     detail_refresh(0);
     update_status();
     update_toolbar();
@@ -3054,6 +3107,8 @@ static INT_PTR CALLBACK add_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendDlgItemMessageW(d, IDC_MODE, CB_SETCURSEL, 0, 0);
         CheckRadioButton(d, IDC_START_NOW, IDC_ADD_PAUSED, IDC_START_NOW);
         SendDlgItemMessageW(d, IDC_LINKS, EM_SETLIMITTEXT, 1 << 20, 0);
+        theme_dim(GetDlgItem(d, IDC_LINKS_HINT));
+        theme_dialog(d);
         if (r->topmost) SetWindowPos(d, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetForegroundWindow(d);
         if (r->links && *r->links) {
@@ -3063,13 +3118,6 @@ static INT_PTR CALLBACK add_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         }
         return FALSE;
     }
-    case WM_CTLCOLORSTATIC:
-        if ((HWND)l == GetDlgItem(d, IDC_LINKS_HINT)) {
-            SetTextColor((HDC)w, C_DIM);
-            SetBkMode((HDC)w, TRANSPARENT);
-            return (INT_PTR)GetSysColorBrush(COLOR_BTNFACE);
-        }
-        break;
     case WM_COMMAND:
         switch (LOWORD(w)) {
         case IDC_BROWSE: {
@@ -3087,7 +3135,7 @@ static INT_PTR CALLBACK add_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             free_strv(v, n);
             if (n == 0) {
                 free(links);
-                MessageBoxW(d, L"Enter at least one link (http, https, ftp or magnet), or the path of a .torrent file.",
+                msgbox(d, L"Enter at least one link (http, https, ftp or magnet), or the path of a .torrent file.",
                             L"Add download", MB_OK | MB_ICONINFORMATION);
                 SetFocus(GetDlgItem(d, IDC_LINKS));
                 return TRUE;
@@ -3097,7 +3145,7 @@ static INT_PTR CALLBACK add_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (!is_abs_path(dt)) {
                 free(links);
                 free(dir);
-                MessageBoxW(d, L"Choose a folder to save into (a full path such as C:\\Downloads).", L"Add download",
+                msgbox(d, L"Choose a folder to save into (a full path such as C:\\Downloads).", L"Add download",
                             MB_OK | MB_ICONINFORMATION);
                 SetFocus(GetDlgItem(d, IDC_DIR));
                 return TRUE;
@@ -3107,7 +3155,7 @@ static INT_PTR CALLBACK add_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (!ok || c < 1 || c > UL_MAX_CONN) {
                 free(links);
                 free(dir);
-                MessageBoxW(d, L"Connections must be a number from 1 to 32.", L"Add download", MB_OK | MB_ICONINFORMATION);
+                msgbox(d, L"Connections must be a number from 1 to 32.", L"Add download", MB_OK | MB_ICONINFORMATION);
                 SetFocus(GetDlgItem(d, IDC_CONNS));
                 return TRUE;
             }
@@ -3222,9 +3270,9 @@ static void help_on_log(ul_task *t, int kind, const char *msg)
 static unsigned __stdcall connect_thread(void *arg)
 {
     char *dir = exe_dir();
-    char *exe = path_join(dir, "uloader.exe");
+    char *exe = path_join(dir, "odm.exe");
     if (!file_exists(exe)) {
-        char *m = xasprintf("uloader.exe was not found in %s.\nIt must be in the same folder as uloader-gui.exe.\n", dir);
+        char *m = xasprintf("odm.exe was not found in %s.\nIt must be in the same folder as odm-gui.exe.\n", dir);
         help_out(m);
         free(m);
     } else {
@@ -3241,7 +3289,7 @@ static unsigned __stdcall connect_thread(void *arg)
         free(out);
         if (rc == 0) help_out("\nDone. Load the extension folder below in your browser if you have not yet.\n");
         else {
-            char *m = xasprintf("\nuloader.exe --install failed (exit code %d).\n", rc);
+            char *m = xasprintf("\nodm.exe --install failed (exit code %d).\n", rc);
             help_out(m);
             free(m);
         }
@@ -3274,7 +3322,7 @@ static void start_connect(void)
     if (g_connect_busy) return;
     if (g_connect_thread) { CloseHandle(g_connect_thread); g_connect_thread = NULL; }
     help_clear();
-    help_out("Connecting U-loader to your browsers...\n");
+    help_out("Connecting Open Download Manager to your browsers...\n");
     InterlockedExchange(&g_connect_busy, 1);
     g_connect_thread = (HANDLE)_beginthreadex(NULL, 0, connect_thread, NULL, 0, NULL);
     if (!g_connect_thread) { InterlockedExchange(&g_connect_busy, 0); help_out("Error: cannot start a thread\n"); }
@@ -3343,10 +3391,10 @@ static void settings_refresh(HWND d, unsigned *shown, int *last_busy)
 }
 
 /* ------------------------------------------------------------------ */
-/* "Add U-loader to your browser" (#13). Browsers do not let a program  */
+/* "Add Open Download Manager to your browser" (#13). Browsers do not let a program  */
 /* add an extension that is not in their store, so the user is walked   */
 /* through Load unpacked; the window notices when the extension talks   */
-/* to U-loader (browser_connected) and is not shown again.              */
+/* to Open Download Manager (browser_connected) and is not shown again.              */
 /* ------------------------------------------------------------------ */
 static int browser_installed(const wchar_t *exe)   /* registered under App Paths? */
 {
@@ -3371,7 +3419,7 @@ static char *extension_dir(void)
 static void browser_status(HWND d)
 {
     int ok = browser_connected();
-    SetDlgItemTextW(d, IDC_B_STATUS, ok ? L"\x2713  Connected - U-loader is ready in your browser."
+    SetDlgItemTextW(d, IDC_B_STATUS, ok ? L"\x2713  Connected - Open Download Manager is ready in your browser."
                                         : L"Not added yet. This window notices when it is.");
     SetDlgItemTextW(d, IDCANCEL, ok ? L"Done" : L"Close");
 }
@@ -3391,10 +3439,11 @@ static INT_PTR CALLBACK browser_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         EnableWindow(GetDlgItem(d, IDC_B_CHROME), browser_installed(L"chrome.exe"));
         CheckDlgButton(d, IDC_B_NOSHOW, g_set.browser_guide ? BST_UNCHECKED : BST_CHECKED);
         browser_status(d);
+        theme_dialog(d);
         /* the connection the extension talks through must be registered */
         if (!browser_connected() && !g_connect_busy) {
             HKEY h;
-            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.uloader.host",
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\" L"" UL_HOST_NAME,
                               0, KEY_READ, &h) == ERROR_SUCCESS) RegCloseKey(h);
             else start_connect();
         }
@@ -3474,7 +3523,7 @@ static int settings_apply(HWND d)
     else if (!ok3 || lim < 1 || lim > 10000000) { err = L"The speed limit must be a number of KB/s (1 or more)."; focus = IDC_S_LIMIT; }
     if (err) {
         free(dir);
-        MessageBoxW(d, err, L"Settings", MB_OK | MB_ICONINFORMATION);
+        msgbox(d, err, L"Settings", MB_OK | MB_ICONINFORMATION);
         SetFocus(GetDlgItem(d, focus));
         return 0;
     }
@@ -3488,6 +3537,9 @@ static int settings_apply(HWND d)
     g_set.updates = IsDlgButtonChecked(d, IDC_S_UPDATES) == BST_CHECKED;
     g_set.clip = IsDlgButtonChecked(d, IDC_S_CLIP) == BST_CHECKED;
     g_set.tray = IsDlgButtonChecked(d, IDC_S_TRAY) == BST_CHECKED;
+    int theme = (int)SendDlgItemMessageW(d, IDC_S_THEME, CB_GETCURSEL, 0, 0);
+    if (theme >= 0 && theme < THEME_COUNT) g_set.theme = theme;
+    if (theme_select(g_set.theme)) apply_theme();
     clip_listen(g_set.clip);
     apply_limiter();                 /* running downloads follow at once */
     settings_save();
@@ -3516,6 +3568,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         CheckDlgButton(d, IDC_S_UPDATES, g_set.updates ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_S_CLIP, g_set.clip ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_S_TRAY, g_set.tray ? BST_CHECKED : BST_UNCHECKED);
+        for (int i = 0; i < THEME_COUNT; i++)
+            SendDlgItemMessageW(d, IDC_S_THEME, CB_ADDSTRING, 0, (LPARAM)THEME_NAMES[i]);
+        SendDlgItemMessageW(d, IDC_S_THEME, CB_SETCURSEL, (WPARAM)g_set.theme, 0);
         char *ed = exe_dir();
         char *ext = path_join(ed, "extension");
         set_dlg_text(d, IDC_S_EXTPATH, ext);
@@ -3525,6 +3580,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         shown = (unsigned)-1;
         last_busy = -1;
         settings_refresh(d, &shown, &last_busy);
+        theme_dialog(d);
         SetTimer(d, 1, 250, NULL);
         SetFocus(GetDlgItem(d, IDOK));      /* not the folder box: it would open scrolled and selected */
         return FALSE;
@@ -3542,7 +3598,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 ShellExecuteW(d, L"open", we, NULL, NULL, SW_SHOWNORMAL);
                 free(we);
             } else {
-                MessageBoxW(d, L"The extension folder was not found next to uloader-gui.exe.", L"Settings",
+                msgbox(d, L"The extension folder was not found next to odm-gui.exe.", L"Settings",
                             MB_OK | MB_ICONINFORMATION);
             }
             free(ext);
@@ -3874,7 +3930,7 @@ static void tray_menu(int x, int y)
     for (int i = 0; i < g_n && !any; i++)
         if ((g_items[i]->thread && !g_items[i]->t->abort) || g_items[i]->state == TS_QUEUED) any = 1;
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_SHOW, L"&Show U-loader");
+    AppendMenuW(m, MF_STRING, IDM_SHOW, L"&Show window");
     AppendMenuW(m, MF_STRING | (g_modal ? MF_GRAYED : 0), IDM_ADD, L"&Add link...");
     AppendMenuW(m, MF_STRING | (any ? 0 : MF_GRAYED), IDM_PAUSEALL, L"&Pause all");
     wchar_t lim[80];
@@ -4030,6 +4086,7 @@ static LRESULT on_notify(NMHDR *h)
         PostMessageW(g_hwnd, WM_APP_COLSIZED, (WPARAM)((NMHEADERW *)h)->iItem, 0);
         return 0;
     }
+    if (h->hwndFrom == g_tb && h->code == NM_CUSTOMDRAW) return theme_toolbar_draw((NMTBCUSTOMDRAW *)h);
     if (h->hwndFrom == g_lv) {
         switch (h->code) {
         case LVN_GETDISPINFOW:
@@ -4166,9 +4223,9 @@ static void stop_all_and_wait(DWORD ms)
 
 /* ------------------------------------------------------------------ */
 /* updates (#10, #11): checked in the background, never in the way.     */
-/* yt-dlp updates itself quietly; for U-loader the user is asked once   */
+/* yt-dlp updates itself quietly; for Open Download Manager the user is asked once   */
 /* (when they come to the window), then the new setup downloads and     */
-/* installs silently when no download is running, and U-loader starts   */
+/* installs silently when no download is running, and Open Download Manager starts   */
 /* again.                                                               */
 /* ------------------------------------------------------------------ */
 typedef struct {
@@ -4241,7 +4298,7 @@ static int setup_is_genuine(const char *path, const ul_release *rel)
     return ok;
 }
 
-/* run the downloaded setup silently; restart = start U-loader again after it */
+/* run the downloaded setup silently; restart = start Open Download Manager again after it */
 static void update_install(int restart)
 {
     if (g_upd_state != UPD_READY || !g_upd_setup) return;
@@ -4296,23 +4353,23 @@ static void update_ask(void)
     int self = installed_by_setup() && g_upd_rel.setup_url[0] && g_upd_rel.setup_sha256[0];
     wchar_t msg[600];
     swprintf(msg, 600, self
-             ? L"U-loader %hs is available (you have %hs).\n\nUpdate now? It downloads in the background and "
-               L"installs itself when no download is running; U-loader then starts again."
-             : L"U-loader %hs is available (you have %hs).\n\nOpen the download page?",
+             ? L"Open Download Manager %hs is available (you have %hs).\n\nUpdate now? It downloads in the background and "
+               L"installs itself when no download is running, then starts again."
+             : L"Open Download Manager %hs is available (you have %hs).\n\nOpen the download page?",
              g_upd_rel.version, UL_VERSION);
     modal_begin();
-    int r = MessageBoxW(g_hwnd, msg, L"U-loader update", MB_YESNO | MB_ICONINFORMATION);
+    int r = msgbox(g_hwnd, msg, L"Open Download Manager update", MB_YESNO | MB_ICONINFORMATION);
     modal_end();
     if (r != IDYES) return;                       /* asked again at the next daily check */
     if (!self) {
-        wchar_t *w = u8_to_w(g_upd_rel.page[0] ? g_upd_rel.page : "https://github.com/md-muqtadir-fuad/uloader/releases");
+        wchar_t *w = u8_to_w(g_upd_rel.page[0] ? g_upd_rel.page : "https://github.com/md-muqtadir-fuad/odm/releases");
         ShellExecuteW(g_hwnd, L"open", w, NULL, NULL, SW_SHOWNORMAL);
         free(w);
         return;
     }
     wchar_t tmp[MAX_PATH + 1];
     if (!GetTempPathW(MAX_PATH + 1, tmp)) return;
-    char *td = w_to_u8(tmp), *dir = path_join(td, "U-loader-update");
+    char *td = w_to_u8(tmp), *dir = path_join(td, "ODM-update");
     free(td);
     dir_create(dir);
     upd_dl *d = xcalloc(1, sizeof *d);
@@ -4321,11 +4378,11 @@ static void update_ask(void)
     free(dir);
     g_upd_state = UPD_DOWNLOADING;
     HANDLE th = (HANDLE)_beginthreadex(NULL, 0, update_download_thread, d, 0, NULL);
-    if (th) { CloseHandle(th); status_note(L"Downloading the U-loader update in the background..."); }
+    if (th) { CloseHandle(th); status_note(L"Downloading the Open Download Manager update in the background..."); }
     else { g_upd_state = UPD_AVAILABLE; free(d->dest); free(d); }
 }
 
-/* a newer version: ask now if the user is looking at U-loader, else when they come to it */
+/* a newer version: ask now if the user is looking at Open Download Manager, else when they come to it */
 static void update_offer(void)
 {
     if (g_hwnd == GetForegroundWindow() && IsWindowVisible(g_hwnd) && !g_modal) {
@@ -4334,7 +4391,7 @@ static void update_offer(void)
     }
     g_upd_ask_pending = 1;
     char text[200];
-    snprintf(text, sizeof text, "U-loader %s is available. Click here to update.", g_upd_rel.version);
+    snprintf(text, sizeof text, "Open Download Manager %s is available. Click here to update.", g_upd_rel.version);
     tray_balloon(L"Update available", text, NIIF_INFO);
     g_balloon_update = 1;
 }
@@ -4361,7 +4418,7 @@ static void on_update_result(upd_job *j)
                                  j->yrc == 1 ? L"\n\nyt-dlp was updated." : L"");
         else swprintf(msg, 500, L"Could not check for updates:\n%hs", j->err);
         modal_begin();
-        MessageBoxW(g_hwnd, msg, L"U-loader", MB_OK | (j->rc == 0 ? MB_ICONINFORMATION : MB_ICONWARNING));
+        msgbox(g_hwnd, msg, L"Open Download Manager", MB_OK | (j->rc == 0 ? MB_ICONINFORMATION : MB_ICONWARNING));
         modal_end();
     }
     free(j);
@@ -4387,7 +4444,7 @@ static void do_exit(void)
     stop_all_and_wait(5000);
     save_list();
     settings_save();
-    update_install(0);                      /* a downloaded update installs as U-loader closes */
+    update_install(0);                      /* a downloaded update installs as Open Download Manager closes */
     trace("exit: saved, closing the window");
     DestroyWindow(g_hwnd);
 }
@@ -4403,17 +4460,18 @@ static void on_create(HWND hwnd)
     make_fonts(none);
     g_have_mdl2 = font_exists(L"Segoe MDL2 Assets");
     set_window_icons();
+    theme_frame(hwnd);
     create_list();
     g_sb = CreateWindowExW(0, STATUSCLASSNAMEW, NULL, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
                            0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_STATUS, g_inst, NULL);
     SendMessageW(g_sb, WM_SETFONT, (WPARAM)g_font, FALSE);
+    theme_statusbar(g_sb);
     g_detail = CreateWindowExW(0, DETAIL_CLASS, NULL, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                                0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_DETAIL, g_inst, NULL);
     create_toolbar();
     layout();
 
-    int tray = GetSystemMetrics(SM_CXSMICON);
-    g_icon_tray = LoadImageW(g_inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, tray, tray, 0);
+    tray_pick_icon();
     int big = GetSystemMetrics(SM_CXICON);
     g_icon_balloon = LoadImageW(g_inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, big, big, 0);
     g_wm_taskbar = RegisterWindowMessageW(L"TaskbarCreated");
@@ -4429,6 +4487,21 @@ static void on_create(HWND hwnd)
     SetTimer(hwnd, TIMER_UPDATE, 20000, NULL);   /* the update check, a little after start */
 }
 
+/* the look changed (Settings, or Windows' own setting): every window at once */
+static void apply_theme(void)
+{
+    if (!g_hwnd) return;
+    theme_frame(g_hwnd);
+    theme_list(g_lv);
+    theme_control(g_log);
+    theme_statusbar(g_sb);
+    create_toolbar();                          /* its glyphs are drawn in the theme's colors */
+    layout();
+    update_toolbar();
+    theme_open_dialogs();
+    RedrawWindow(g_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
 static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -4437,7 +4510,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_SIZE:
         /* Minimize is a normal minimize: the window stays on the taskbar
-           (people look for it there). Only closing it keeps U-loader
+           (people look for it there). Only closing it keeps Open Download Manager
            running in the notification area - see WM_CLOSE. */
         if (wp == SIZE_MINIMIZED) return 0;
         layout();
@@ -4462,6 +4535,10 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_SETTINGCHANGE:
         if (wp == SPI_SETNONCLIENTMETRICS && g_lv) apply_dpi(g_dpi, NULL);
+        if (wp == SPI_SETHIGHCONTRAST || (lp && !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet"))) {
+            if (theme_select(g_set.theme)) apply_theme();
+            tray_pick_icon();
+        }
         break;
     case WM_ERASEBKGND:
         paint_bg((HDC)wp);
@@ -4556,15 +4633,15 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             free(g_upd_setup);
             g_upd_setup = (char *)lp;
             g_upd_state = UPD_READY;
-            status_note(L"The U-loader update is ready - it installs when no download is running.");
+            status_note(L"The Open Download Manager update is ready - it installs when no download is running.");
             update_try_install();
         } else {
             free((char *)lp);
             g_upd_state = UPD_AVAILABLE;
-            status_note(L"The U-loader update could not be downloaded; it will be offered again later.");
+            status_note(L"The Open Download Manager update could not be downloaded; it will be offered again later.");
         }
         return 0;
-    case WM_ACTIVATE:                        /* the user came to U-loader: ask about a waiting update */
+    case WM_ACTIVATE:                        /* the user came to Open Download Manager: ask about a waiting update */
         if (LOWORD(wp) != WA_INACTIVE && g_upd_ask_pending && !g_modal)
             PostMessageW(hwnd, WM_COMMAND, IDM_UPDATEASK, 0);
         break;
@@ -4744,13 +4821,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
     g_inst = hinst;
     load_dpi_api();
     wchar_t ov[16];
-    if (GetEnvironmentVariableW(L"ULOADER_TEST_DPI", ov, 16)) {
+    if (GetEnvironmentVariableW(L"ODM_TEST_DPI", ov, 16)) {
         int v = _wtoi(ov);
         if (v >= 72 && v <= 480) g_dpi_override = (UINT)v;
     }
     InitializeCriticalSection(&g_help_lock);
     wchar_t tr[MAX_PATH];
-    DWORD trn = GetEnvironmentVariableW(L"ULOADER_TRACE", tr, MAX_PATH);
+    DWORD trn = GetEnvironmentVariableW(L"ODM_TRACE", tr, MAX_PATH);
     if (trn && trn < MAX_PATH) g_trace = _wfopen(tr, L"a");
 
     /* command line */
@@ -4789,8 +4866,20 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
         free(ed);
     }
 
+#ifdef UL_REAL_WINDOW
+    /* the version called U-loader works on the same downloads: never both at
+       once (after an update it may still be closing) */
+    for (int k = 0; k < 80 && FindWindowW(OLD_GUI_CLASS, NULL); k++) Sleep(100);
+    if (FindWindowW(OLD_GUI_CLASS, NULL)) {
+        MessageBoxW(NULL, L"U-loader, the earlier version of this program, is still running.\n\n"
+                          L"Close it (right-click its icon next to the clock > Exit), then start Open Download Manager again.",
+                    L"Open Download Manager", MB_OK | MB_ICONINFORMATION);
+        return 1;
+    }
+#endif
+
     /* one window per user session */
-    HANDLE mtx = CreateMutexW(NULL, FALSE, L"Local\\ULoaderWindowSingleInstance");
+    HANDLE mtx = CreateMutexW(NULL, FALSE, L"Local\\OpenDownloadManagerSingleInstance");
     g_mtx = mtx;                            /* closed by update_install() before the setup runs */
     /* owned only when the wait says so (WAIT_ABANDONED: its owner died -
        ours now); after a timeout it must not be released */
@@ -4817,6 +4906,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
                 ICC_WIN95_CLASSES;
     InitCommonControlsEx(&icc);
     settings_load();
+    theme_select(g_set.theme);
     apply_limiter();
 
     WNDCLASSEXW wc;
@@ -4842,11 +4932,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
     dc.lpszClassName = DETAIL_CLASS;
     RegisterClassExW(&dc);
 
-    g_hwnd = CreateWindowExW(0, UL_GUI_CLASS, L"U-loader", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    g_hwnd = CreateWindowExW(0, UL_GUI_CLASS, L"Open Download Manager", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                              CW_USEDEFAULT, CW_USEDEFAULT, 1000, 650, NULL, NULL, hinst, NULL);
     if (!g_hwnd) {
         if (owned) ReleaseMutex(mtx);
-        MessageBoxW(NULL, L"Could not create the U-loader window.", L"U-loader", MB_OK | MB_ICONERROR);
+        MessageBoxW(NULL, L"Could not create the Open Download Manager window.", L"Open Download Manager", MB_OK | MB_ICONERROR);
         return 1;
     }
     load_list();
@@ -4867,8 +4957,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
 
     if (job && !accept_job(job)) {
         modal_begin();
-        MessageBoxW(g_hwnd, L"The download request could not be read (the job file is missing or invalid).",
-                    L"U-loader", MB_OK | MB_ICONWARNING);
+        msgbox(g_hwnd, L"The download request could not be read (the job file is missing or invalid).",
+                    L"Open Download Manager", MB_OK | MB_ICONWARNING);
         modal_end();
     }
     if (nlinks) add_plain_links(links, nlinks);

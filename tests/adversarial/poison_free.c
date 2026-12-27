@@ -2,7 +2,7 @@
    Every free()d block is overwritten with 0xDD and never reused, so a later
    read through a dangling pointer sees garbage instead of stale-but-valid data.
    Build:
-     gcc -O0 -g -std=gnu11 ../../review-v1/src/*.c poison_free.c -o uloader_poison.exe -static \
+     gcc -O0 -g -std=gnu11 ../../review-v1/src/*.c poison_free.c -o odm_poison.exe -static \
          -Wl,--wrap=free -lwinhttp -lbcrypt -lshell32 -lole32 */
 #include <malloc.h>
 #include <string.h>

@@ -6,7 +6,7 @@
 // overlay on top (like YouTube's controls). The button lives in a CLOSED
 // shadow root, so the test reads it through the DevTools DOM domain (which
 // can see closed roots) and clicks it with real (trusted) input events.
-// Sending to U-loader is intercepted inside the extension: nothing is downloaded.
+// Sending to Open Download Manager is intercepted inside the extension: nothing is downloaded.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,8 +24,9 @@ const proc = spawn(browser, ["--window-position=-2400,0", "--window-size=1100,80
   `--remote-debugging-port=${port}`, `--load-extension=${extDir}`, `--disable-extensions-except=${extDir}`,
   "--disable-features=DisableLoadExtensionCommandLineSwitch", "--no-first-run", "--no-default-browser-check",
   "about:blank"], { stdio: "ignore",
-  // the native host the browser starts keeps its data in the test profile, never %APPDATA%\U-loader
-  env: { ...process.env, ULOADER_DATA: join(profile, "uloader-data") } });
+  // the native host the browser starts keeps its data in the test profile, never %APPDATA%\Open Download Manager
+  // (ULOADER_DATA: the same for an installed U-loader 1.3.0, which the extension falls back to)
+  env: { ...process.env, ODM_DATA: join(profile, "odm-data"), ULOADER_DATA: join(profile, "odm-data") } });
 
 const json = async (p) => (await fetch(`http://127.0.0.1:${port}${p}`)).json();
 async function waitFor(fn, ms, step = 200) {
@@ -60,7 +61,7 @@ function walk(n, pred) {
 }
 async function tagger(page) {
   const doc = (await page.send("DOM.getDocument", { depth: -1, pierce: true })).result.root;
-  const host = walk(doc, (n) => n.localName === "uloader-tagger");
+  const host = walk(doc, (n) => n.localName === "odm-tagger");
   if (!host) return null;
   const sr = (host.shadowRoots || [])[0];
   const byClass = (c) => walk(sr, (n) => (attr(n, "class") || "").split(/\s+/).includes(c));
@@ -84,12 +85,12 @@ try {
   const ext = await cdp(sw.webSocketDebuggerUrl);
   await ext.send("Runtime.runIfWaitingForDebugger");
   ok("extension worker ready", await waitFor(() => ext.eval(`typeof chrome !== "undefined" && !!chrome.storage`), 10000));
-  // the extension's test sink: jobs are recorded, nothing reaches a real U-loader
+  // the extension's test sink: jobs are recorded, nothing reaches a real Open Download Manager
   // (kept in extension storage, so it survives service-worker restarts)
-  await ext.eval(`chrome.storage.local.set({ __uloader_test_sink: true, __uloader_test_jobs: [], __uloader_test_heights: [1080, 720, 480] }).then(() => true)`);
-  const jobsSent = () => ext.eval(`chrome.storage.local.get({ __uloader_test_jobs: [] }).then((x) => x.__uloader_test_jobs)`);
-  const sinkOn = await ext.eval(`chrome.storage.local.get("__uloader_test_sink").then((x) => x.__uloader_test_sink === true)`);
-  ok("test sink is on (nothing can reach a real U-loader)", sinkOn);
+  await ext.eval(`chrome.storage.local.set({ __odm_test_sink: true, __odm_test_jobs: [], __odm_test_heights: [1080, 720, 480] }).then(() => true)`);
+  const jobsSent = () => ext.eval(`chrome.storage.local.get({ __odm_test_jobs: [] }).then((x) => x.__odm_test_jobs)`);
+  const sinkOn = await ext.eval(`chrome.storage.local.get("__odm_test_sink").then((x) => x.__odm_test_sink === true)`);
+  ok("test sink is on (nothing can reach a real Open Download Manager)", sinkOn);
   if (!sinkOn) throw new Error("refusing to continue without the test sink");
 
   const b = await cdp(version.webSocketDebuggerUrl);
@@ -123,7 +124,7 @@ try {
   const bar = await box(page, t.go);
   ok("button is a small chip in the top-right corner",
      bar && bar.w <= 100 && bar.h <= 30 && bar.x > vr.x + vr.w / 2 && bar.y >= vr.y && bar.y < vr.y + 40, JSON.stringify(bar));
-  ok("chip says U-loader", textOf(t.go) === "U-loader", JSON.stringify(textOf(t.go)));
+  ok("chip says ODM", textOf(t.go) === "ODM", JSON.stringify(textOf(t.go)));
 
   await click(page, bar.x + bar.w / 2, bar.y + bar.h / 2);
   const labels = await waitFor(async () => {
@@ -153,10 +154,10 @@ try {
   await click(page, first.x + 30, first.y + first.h / 2);
   const jobs = await waitFor(async () => { const j = await jobsSent(); return j && j.length ? j : null; }, 4000);
   const j = jobs && jobs[0];
-  ok("click sends the video file to U-loader",
+  ok("click sends the video file to Open Download Manager",
      j && j.url === `${base}/v/clip.mp4` && j.mode === "direct" && j.referer === `${base}/tagpage/clip.mp4`, JSON.stringify(j));
   const toast = await waitFor(async () => { const tt = await tagger(page); return attr(tt.toast, "hidden") === null ? textOf(tt.toast) : null; }, 3000);
-  ok("confirmation shown", toast && toast.includes("Sent to U-loader"), JSON.stringify(toast));
+  ok("confirmation shown", toast && toast.includes("Sent to Open Download Manager"), JSON.stringify(toast));
   ok("clicks on the button do not reach the player", (await page.eval(`document.getElementById("v").paused`)) === true);
 
   // a quality picked in the menu travels with the job (#3)
@@ -192,11 +193,11 @@ try {
   await waitFor(() => shown(page), 3000);
   await mouse(page, "mouseMoved", vr.x + vr.w + 150, vr.y + vr.h + 150);
   await waitFor(async () => !(await shown(page)), 9000);     // wait until it hid itself
-  const sealed = await page.eval(`(() => { const h = document.querySelector("uloader-tagger"); return h ? h.shadowRoot === null : "no host"; })()`);
+  const sealed = await page.eval(`(() => { const h = document.querySelector("odm-tagger"); return h ? h.shadowRoot === null : "no host"; })()`);
   ok("page script cannot reach the button (closed shadow root)", sealed === true, JSON.stringify(sealed));
   await page.eval(`(() => { const v = document.getElementById("v"); v.dispatchEvent(new Event("play"));
                      for (let i = 0; i < 5; i++) document.dispatchEvent(new MouseEvent("mousemove", { clientX: ${vr.x + 100} + i * 20, clientY: ${vr.y + 100}, bubbles: true }));
-                     const h = document.querySelector("uloader-tagger"); if (h) h.click(); return true; })()`);
+                     const h = document.querySelector("odm-tagger"); if (h) h.click(); return true; })()`);
   await sleep(800);
   ok("fake play / mouse events from the page do not show it", !(await shown(page)));
   ok("nothing was sent by the page", (await jobsSent()).length === 2);
@@ -211,6 +212,26 @@ try {
   await hover(page, vr);
   ok("setting back on: button again", await waitFor(() => shown(page), 3000));
   await page.close();
+
+  // ---- the chip follows the page's colors (#20) -------------------------------
+  for (const [query, light] of [["bg=ffffff", true], ["bg=0f0f0f", false], ["bg=none", true], ["bg=none&scheme=dark", false]]) {
+    page = await openPage(`/tagpage/clip.mp4?${query}`);
+    vr = await videoBox(page);
+    await hover(page, vr);
+    await waitFor(() => shown(page), 3000);
+    t = await tagger(page);
+    const cls = (t && attr(t.wrap, "class") || "").split(/\s+/);
+    ok(`page with ${query}: ${light ? "light" : "dark"} chip`, t && cls.includes("light") === light, JSON.stringify(cls));
+    if (query === "bg=ffffff") {
+      const g = await box(page, t.go);
+      await click(page, g.x + g.w / 2, g.y + g.h / 2);
+      await waitFor(async () => attr((await tagger(page)).menu, "hidden") === null, 4000);
+      await sleep(800);
+      const p3 = await page.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 760, height: 480, scale: 1 } });
+      if (p3.result?.data) writeFileSync(shot.replace(/\.png$/i, "") + "-light.png", Buffer.from(p3.result.data, "base64"));
+    }
+    await page.close();
+  }
 
   // ---- a small video: icon only ---------------------------------------------
   page = await openPage("/tagpage/clip.mp4?w=280");
@@ -231,14 +252,14 @@ try {
   const edge = await box(page, t.go);
   const label = t.go && walk(t.go, (n) => n.localName === "span");
   const lb = label && await box(page, label);
-  ok("at the window's edge: \"U-loader\" on one line, chip not squeezed",
-     edge && lb && edge.h <= 26 && lb.h <= 20 && lb.w >= 40 && edge.x + edge.w <= vr.x + vr.w,
+  ok("at the window's edge: \"ODM\" on one line, chip not squeezed",
+     edge && lb && edge.h <= 26 && lb.h <= 20 && lb.w >= 22 && edge.x + edge.w <= vr.x + vr.w,
      JSON.stringify({ chip: edge, label: lb, video: vr }));
   const png2 = await page.send("Page.captureScreenshot", { format: "png", clip: { x: Math.max(0, vr.x + vr.w - 260), y: 0, width: 260, height: 140, scale: 1 } });
   if (png2.result?.data) writeFileSync(shot.replace(/\.png$/i, "") + "-edge.png", Buffer.from(png2.result.data, "base64"));
   await page.close();
 
-  ok("every job went to the test sink (none to a real U-loader)", (await jobsSent()).length === 2);
+  ok("every job went to the test sink (none to a real Open Download Manager)", (await jobsSent()).length === 2);
   b.close(); ext.close();
 } catch (e) {
   ok("unexpected error", false, String(e.stack || e));

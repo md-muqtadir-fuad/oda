@@ -1,9 +1,9 @@
 /*
- * U-loader - tasks: one download, run the same way by the console, the
+ * Open Download Manager - tasks: one download, run the same way by the console, the
  * GUI and the browser bridge. Dispatches each link to the right engine:
  * direct file (http/https/ftp), HLS stream, torrent, or video site.
  */
-#include "uloader.h"
+#include "odm.h"
 #include <process.h>
 
 /* ------------------------------------------------------------------ */
@@ -29,7 +29,7 @@ static int name_taken_locked(const char *path)
 }
 
 /* Reserve `*path` for this download. If another running download (in this
-   window or in another U-loader process) is already writing to that name,
+   window or in another Open Download Manager process) is already writing to that name,
    switch to "name (N).ext". */
 static void name_reserve(char **path, int may_rename)
 {
@@ -368,7 +368,7 @@ static char *find_renamed_resume(const char *path, const char *url)
 /* Same size is not enough to call a file "already downloaded". A finished
    download remembers the server's ETag / Last-Modified (file_meta_write),
    and those decide. Without that record (a file from elsewhere, an older
-   U-loader, a drive without NTFS streams) the first and last bytes are
+   Open Download Manager, a drive without NTFS streams) the first and last bytes are
    compared with the server. *probe_used is set once the probe response
    was read from: it can then no longer be streamed into the file. */
 static int is_same_file(http_session *s, const char *url, const ul_headers *hd, http_response *probe,
@@ -418,6 +418,17 @@ static int is_torrent_url(const char *url)
     return q >= 8 && _strnicmp(url + q - 8, ".torrent", 8) == 0;
 }
 
+/* Some sites turn away programs that call themselves a browser. May this
+   download be asked for again under Open Download Manager's own name? Not if
+   the user chose a name, or the link came with one (yt-dlp's do). */
+static int may_use_own_name(const ul_config *cfg, const char *url, const ul_headers *hd)
+{
+    if (!str_istarts(url, "http") || (hd && hd->n)) return 0;
+    if (cfg->user_agent && !str_istarts(cfg->user_agent, "Mozilla/")) return 0;
+    for (int i = 0; i < cfg->nheaders; i++) if (str_istarts(cfg->headers[i], "user-agent")) return 0;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ */
 int download_url(http_session *s, ul_config *cfg, const char *url, const char *forced_path,
                  const ul_headers *hd, int64_t chunk, int allow_extract)
@@ -431,9 +442,13 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
     int ok = 0;
     err[0] = 0;
     int is_ftp = str_istarts(url, "ftp://");
+    int own_name = 0, wait = 0;           /* own_name: 1 = being tried, 2 = did not help either */
+    char *browser_name = NULL;
     for (int attempt = 0; attempt <= 3 && !task_aborted(t); attempt++) {
         if (attempt) {
-            task_sleep(t, 1000u * (DWORD)attempt);
+            /* as long as the server asks for, within reason */
+            task_sleep(t, 1000u * (DWORD)(wait > attempt ? (wait < 30 ? wait : 30) : attempt));
+            wait = 0;
             if (task_aborted(t)) break;            /* paused while waiting: no new request */
         }
         int rq = http_request(s, url, hd, 0, -1, 0, &probe, err, sizeof err);
@@ -445,7 +460,21 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
             if (rq == -2) break;
             if (rq != 0) continue;
         }
+        if (own_name == 1 && probe.status >= 400) {         /* no better: back to the first name */
+            free(cfg->user_agent);
+            cfg->user_agent = browser_name;
+            browser_name = NULL;
+            own_name = 2;
+        } else if (own_name == 0 && (probe.status == 403 || probe.status == 429) && may_use_own_name(cfg, url, hd)) {
+            http_close(&probe);
+            browser_name = cfg->user_agent;
+            cfg->user_agent = xstrdup(UL_PRODUCT "/" UL_VERSION);
+            own_name = 1;
+            attempt = -1;                                   /* at once, and not one of the tries */
+            continue;
+        }
         if (probe.status >= 500 || probe.status == 429 || probe.status == 408) {
+            wait = probe.retry_after;
             /* keep the FTP layer's own explanation ("too many connections...") */
             if (!(is_ftp && err[0])) snprintf(err, sizeof err, "server answered HTTP %d", probe.status);
             http_close(&probe);
@@ -454,6 +483,7 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
         ok = 1;
         break;
     }
+    free(browser_name);
     if (!ok) {
         if (task_aborted(t)) return 2;
         tlog(t, LOG_ERR, "%s", err[0] ? err : "cannot connect");
@@ -502,7 +532,7 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
         char *yt = find_tool("yt-dlp.exe");
         if (yt) { free(yt); return ytdlp_run(s, cfg, url); }
         tlog(t, LOG_ERR, "this link is a web page, not a file.");
-        tlog(t, LOG_INFO, "  To grab videos from web pages, install the site extractor once:  uloader --get-ytdlp");
+        tlog(t, LOG_INFO, "  To grab videos from web pages, install the site extractor once:  odm --get-ytdlp");
         tlog(t, LOG_INFO, "  To save the page itself, use direct mode (--direct)");
         return 1;
     }
@@ -588,11 +618,48 @@ static unsigned __stdcall watch_abort(void *arg)
     return 0;
 }
 
+typedef struct {
+    const char *path, *url;
+    char err[200];
+    int  rc;
+} scan_job;
+
+static unsigned __stdcall scan_thread(void *arg)
+{
+    scan_job *j = arg;
+    j->rc = file_scan(j->path, j->url, j->err, sizeof j->err);
+    return 0;
+}
+
 int task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *url)
 {
     if (!cfg->scan) return 0;
-    char err[200];
-    if (file_scan(path, url, err, sizeof err) == 0) return 0;
+    int outer = t->checking;              /* a torrent checks file after file */
+    if (!outer) {
+        task_set_stage(t, "%s", "checking for viruses");
+        t->speed = 0;
+        t->eta = -1;
+        t->conns = 0;
+        InterlockedExchange(&t->checking, 1);
+        if (t->on_progress) task_progress(t);        /* the console's progress bar is already done */
+    }
+    /* Mostly a moment, but the antivirus may ask its server about a new file
+       or be busy: then say what the wait is for. */
+    scan_job j = { path, url, "", 0 };
+    HANDLE h = (HANDLE)_beginthreadex(NULL, 0, scan_thread, &j, 0, NULL);
+    if (h) {
+        if (WaitForSingleObject(h, 1500) == WAIT_TIMEOUT) {
+            if (!outer) tlog(t, LOG_DIM, "  Checking for viruses...");
+            WaitForSingleObject(h, INFINITE);
+        }
+        CloseHandle(h);
+    } else scan_thread(&j);
+    if (!outer) {
+        InterlockedExchange(&t->checking, 0);
+        task_set_stage(t, "%s", "");
+    }
+    const char *err = j.err;
+    if (j.rc == 0) return 0;
     tlog(t, LOG_ERR, "%s: %s%s", path_basename(path), err, file_exists(path) ? "" : " - it was removed");
     return 1;
 }
@@ -600,7 +667,7 @@ int task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *ur
 /* ------------------------------------------------------------------ */
 int task_run(ul_task *t, ul_config *cfg)
 {
-    cfg->scan = 1;            /* the user's downloads; not U-loader's own (updates, yt-dlp) */
+    cfg->scan = 1;            /* the user's downloads; not Open Download Manager's own (updates, yt-dlp) */
     /* The caller clears t->abort before it starts this thread. Clearing it
        here again would lose a Pause / Delete / Exit clicked in between.
        The GUI already marks the task "running", so earlier progress - not
@@ -681,7 +748,7 @@ int task_run(ul_task *t, ul_config *cfg)
 }
 
 /* ------------------------------------------------------------------ */
-/* job files (browser extension -> native host -> uloader / GUI)       */
+/* job files (browser extension -> native host -> odm / GUI)       */
 /* ------------------------------------------------------------------ */
 int job_load(const char *path, ul_config *cfg, char **url)
 {
@@ -689,7 +756,7 @@ int job_load(const char *path, ul_config *cfg, char **url)
     char *data = read_file(path, &len);
     *url = NULL;
     if (!data) return -1;
-    if (strncmp(data, "U-LOADER-JOB 1", 14) != 0) { free(data); return -1; }
+    if (strncmp(data, "ODM-JOB 1", 9) != 0) { free(data); return -1; }
     char *cur = data;
     while (*cur) {
         char *nl = strchr(cur, '\n');
@@ -768,7 +835,7 @@ char *job_write(const char *url, const char *mode, const char *referer, const ch
     char *path = w_to_u8(tfile);
     FILE *f = fopen_u8(path, "wb");
     if (!f) { file_delete(path); free(path); return NULL; }   /* GetTempFileName created it */
-    fprintf(f, "U-LOADER-JOB 1\n");
+    fprintf(f, "ODM-JOB 1\n");
     job_line(f, "url", url);
     job_line(f, "mode", mode);
     job_line(f, "referer", referer);
@@ -784,10 +851,10 @@ char *job_write(const char *url, const char *mode, const char *referer, const ch
 }
 
 /* ------------------------------------------------------------------ */
-/* U-loader's own updates (#11)                                        */
+/* Open Download Manager's own updates (#11)                                        */
 /* ------------------------------------------------------------------ */
-#define UL_RELEASES_API "https://api.github.com/repos/md-muqtadir-fuad/uloader/releases/latest"
-#define UL_RELEASE_DL   "https://github.com/md-muqtadir-fuad/uloader/releases/download/"
+#define UL_RELEASES_API "https://api.github.com/repos/md-muqtadir-fuad/odm/releases/latest"
+#define UL_RELEASE_DL   "https://github.com/md-muqtadir-fuad/odm/releases/download/"
 
 /* "v1.10.2" vs "1.9" - numbers compared one by one */
 int version_newer(const char *a, const char *b)
@@ -810,13 +877,13 @@ int release_check(ul_release *rel, char *err, size_t errlen)
     rel->setup_size = -1;
     err[0] = 0;
     char env[512];
-    DWORD el = GetEnvironmentVariableA("ULOADER_UPDATE_URL", env, sizeof env);
+    DWORD el = GetEnvironmentVariableA("ODM_UPDATE_URL", env, sizeof env);
     int test = el > 0 && el < sizeof env;            /* tests point this at a local server */
     const char *api = test ? env : UL_RELEASES_API;
 
     ul_config *cfg = xcalloc(1, sizeof *cfg);
     cfg_defaults(cfg);
-    cfg->user_agent = xstrdup(UL_NAME "/" UL_VERSION);   /* GitHub's API wants one */
+    cfg->user_agent = xstrdup(UL_PRODUCT "/" UL_VERSION);   /* GitHub's API wants one */
     cfg->timeout_sec = 20;
     cfg->retries = 1;
     cfg->headers[cfg->nheaders++] = xstrdup("Accept: application/vnd.github+json");
@@ -855,7 +922,7 @@ int release_check(ul_release *rel, char *err, size_t errlen)
                 char *digest = json_str(json_find(obj, "digest"));      /* "sha256:<64 hex digits>" */
                 /* only from this project's own release downloads (a local
                    server in the tests) */
-                int ok = name && url && str_istarts(name, "U-loader-Setup") && str_iends(name, ".exe") &&
+                int ok = name && url && str_istarts(name, "Open-Download-Manager-Setup") && str_iends(name, ".exe") &&
                          !strpbrk(name, "\\/:") && strlen(url) < sizeof rel->setup_url &&
                          (str_istarts(url, UL_RELEASE_DL) || (test && str_istarts(url, "http://127.0.0.1:")));
                 if (ok && !rel->setup_url[0]) {

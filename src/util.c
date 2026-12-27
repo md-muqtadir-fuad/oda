@@ -1,8 +1,8 @@
 /*
- * U-loader - helpers: memory, strings, UTF-8, JSON, cookies, files,
+ * Open Download Manager - helpers: memory, strings, UTF-8, JSON, cookies, files,
  * console and child processes.
  */
-#include "uloader.h"
+#include "odm.h"
 #include <shlobj.h>
 #include <bcrypt.h>
 #include <time.h>
@@ -857,20 +857,74 @@ const char *ext_for_content_type(const char *ct)
 }
 
 /* ------------------------------------------------------------------ */
-/* U-loader's data folder and the browser extension's "I was here"      */
+/* Open Download Manager's data folder and the browser extension's "I was here"      */
 /* ------------------------------------------------------------------ */
-char *uloader_data_dir(void)
+
+/* Copy the files (not the sub-folders) of `from` into a new folder `to`:
+   all of them or, on any error, nothing. The copy gets its name last, so a
+   second process starting at the same moment never sees half of it. */
+static int copy_files_once(const char *from, const char *to)
+{
+    char *tmp = xasprintf("%s.%lu.tmp", to, GetCurrentProcessId()), *pat = path_join(from, "*");
+    int ok = dir_create(tmp) == 0;
+    WIN32_FIND_DATAW fd;
+    wchar_t *w = wpath(pat);
+    HANDLE h = ok ? FindFirstFileW(w, &fd) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) ok = 0;
+    else {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char *name = w_to_u8(fd.cFileName), *a = path_join(from, name), *b = path_join(tmp, name);
+            wchar_t *wa = wpath(a), *wb = wpath(b);
+            ok = CopyFileW(wa, wb, FALSE);
+            free(name); free(a); free(b); free(wa); free(wb);
+        } while (ok && FindNextFileW(h, &fd));
+        if (ok && GetLastError() != ERROR_NO_MORE_FILES) ok = 0;
+        FindClose(h);
+    }
+    wchar_t *wt = wpath(tmp), *wd = wpath(to);
+    if (ok) ok = MoveFileW(wt, wd);
+    if (!ok) {                                  /* clean up the copy */
+        char *p2 = path_join(tmp, "*");
+        wchar_t *w2 = wpath(p2);
+        h = FindFirstFileW(w2, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                char *name = w_to_u8(fd.cFileName), *b = path_join(tmp, name);
+                file_delete(b);
+                free(name); free(b);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        free(p2); free(w2);
+        dir_remove(tmp);
+    }
+    free(wt); free(wd); free(tmp); free(pat);
+    return ok || dir_exists(to) ? 0 : -1;       /* another process may have been first */
+}
+
+char *odm_data_dir(void)
 {
     wchar_t buf[MAX_PATH * 2];
-    DWORD n = GetEnvironmentVariableW(L"ULOADER_DATA", buf, MAX_PATH * 2);   /* tests / portable use */
+    DWORD n = GetEnvironmentVariableW(L"ODM_DATA", buf, MAX_PATH * 2);   /* tests / portable use */
+    if (!n) n = GetEnvironmentVariableW(L"ULOADER_DATA", buf, MAX_PATH * 2);
     if (n && n < MAX_PATH * 2) return w_to_u8(buf);
     n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH * 2);
     if (n && n < MAX_PATH * 2) {
-        char *a = w_to_u8(buf), *d = path_join(a, "U-loader");
+        char *a = w_to_u8(buf), *d = path_join(a, "Open Download Manager"), *old = path_join(a, OLD_NAME);
         free(a);
+        /* settings and downloads of the time it was called U-loader: work on a
+           copy, theirs stay. If that fails, use them where they are. */
+        if (!dir_exists(d) && dir_exists(old) && copy_files_once(old, d) != 0) {
+            free(d);
+            return old;
+        }
+        free(old);
         return d;
     }
-    char *e = exe_dir(), *d = path_join(e, "U-loader-data");
+    char *e = exe_dir(), *d = path_join(e, "ODM-data");
     free(e);
     return d;
 }
@@ -879,7 +933,7 @@ char *uloader_data_dir(void)
    window knows the extension has been added (#13). */
 void browser_mark_connected(void)
 {
-    char *dir = uloader_data_dir(), *p = path_join(dir, "browser.txt");
+    char *dir = odm_data_dir(), *p = path_join(dir, "browser.txt");
     dir_create(dir);
     FILE *f = fopen_u8(p, "wb");
     if (f) { fprintf(f, "extension=connected\nlast=%lld\n", (long long)time(NULL)); fclose(f); }
@@ -889,7 +943,7 @@ void browser_mark_connected(void)
 
 int browser_connected(void)
 {
-    char *dir = uloader_data_dir(), *p = path_join(dir, "browser.txt");
+    char *dir = odm_data_dir(), *p = path_join(dir, "browser.txt");
     int r = file_exists(p);
     free(p);
     free(dir);
@@ -1136,7 +1190,7 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
 {
     static const GUID clsid = { 0x4125dd96, 0xe03a, 0x4103, { 0x8f, 0x70, 0xe0, 0x59, 0x7d, 0x80, 0x3b, 0x9c } };
     static const GUID iid   = { 0x73db1241, 0x1e85, 0x4581, { 0x8e, 0x4f, 0xa8, 0x1e, 0x1d, 0x0f, 0x8c, 0x57 } };
-    /* U-loader's own ID for this check */
+    /* Open Download Manager's own ID for this check */
     static const GUID self  = { 0x9d0c6a41, 0x52b7, 0x4e0e, { 0x9a, 0x3b, 0x61, 0xf4, 0x0c, 0x7e, 0x2d, 0x85 } };
     err[0] = 0;
     if (!file_exists(path)) return 0;
@@ -1174,12 +1228,12 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
 }
 
 /* Which version of the server's file a finished download is, kept in a
-   hidden NTFS stream "<file>:uloader.meta". The file's dates stay the
+   hidden NTFS stream "<file>:odm.meta". The file's dates stay the
    time it was downloaded, and its contents are untouched. (On FAT/exFAT
    drives there are no streams; then nothing is recorded.) */
-static wchar_t *meta_stream_path(const char *p)
+static wchar_t *meta_stream_path(const char *p, const char *stream)
 {
-    char *s = xasprintf("%s:uloader.meta", p);
+    char *s = xasprintf("%s:%s", p, stream);
     wchar_t *w = wpath(s);
     free(s);
     return w;
@@ -1188,7 +1242,7 @@ static wchar_t *meta_stream_path(const char *p)
 void file_meta_write(const char *p, const char *etag, const char *lastmod)
 {
     if ((!etag || !*etag) && (!lastmod || !*lastmod)) return;
-    wchar_t *w = meta_stream_path(p);
+    wchar_t *w = meta_stream_path(p, "odm.meta");
     HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     free(w);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -1203,9 +1257,14 @@ void file_meta_write(const char *p, const char *etag, const char *lastmod)
 /* 1 = same version as the server reports, 0 = a different one, -1 = cannot tell */
 int file_meta_matches(const char *p, const char *etag, const char *lastmod)
 {
-    wchar_t *w = meta_stream_path(p);
+    wchar_t *w = meta_stream_path(p, "odm.meta");
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        w = meta_stream_path(p, OLD_META_STREAM);
+        h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        free(w);
+    }
     if (h == INVALID_HANDLE_VALUE) return -1;
     char buf[2048];
     DWORD n = 0;
@@ -1380,7 +1439,7 @@ char *downloads_dir(void)
     return r;
 }
 
-/* Helper programs (yt-dlp, ffmpeg) are taken ONLY from U-loader's own folder
+/* Helper programs (yt-dlp, ffmpeg) are taken ONLY from Open Download Manager's own folder
    or from absolute folders listed in PATH - never from the current folder,
    which is often the download folder (a downloaded "yt-dlp.exe" there must
    never be executed). */

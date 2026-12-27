@@ -1,12 +1,12 @@
-// U-loader video tagger: a small "U-loader" button that pops up on videos.
+// Open Download Manager video tagger: a small "ODM" button that pops up on videos.
 // Runs in every page and frame.
 //
 // Security: the button lives in a CLOSED shadow root, so page scripts can't
 // reach or click it, and every action requires a trusted (real user /
 // real browser) event. A page can never start a download by itself.
 (() => {
-  if (window.__uloaderTagger) return;
-  window.__uloaderTagger = true;
+  if (window.__odmTagger) return;
+  window.__odmTagger = true;
 
   const MIN_W = 200, MIN_H = 112;          // ignore thumbnails smaller than this
   const ICON_ONLY_BELOW = 300;             // narrow videos get just the icon
@@ -27,14 +27,14 @@
   });
 
   // ---- the button, sealed off from the page ------------------------------
-  const host = document.createElement("uloader-tagger");
+  const host = document.createElement("odm-tagger");
   host.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:0;left:0;display:none;";
   const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `
 <style>
   :host { all: initial; }
   /* width: max-content + nowrap: next to the right edge of the window the
-     box got squeezed and "U-loader" broke after the hyphen onto two lines */
+     box got squeezed and the label broke onto two lines */
   .wrap { position: absolute; top: 0; left: 0; transform: translateX(-100%); width: max-content;
           display: flex; flex-direction: column; align-items: flex-end; white-space: nowrap;
           font: 12px/1.2 "Segoe UI", system-ui, sans-serif; color: #fff; user-select: none; }
@@ -65,13 +65,27 @@
   .q.def { box-shadow: inset 0 0 0 1px #60a5fa; }
   .toast { margin-top: 4px; padding: 5px 9px; border-radius: 6px; background: rgba(15,18,25,.94); max-width: 300px; }
   .toast.bad { background: rgba(160,30,40,.95); }
+  /* pages with a light background (#20) */
+  .light { color: #1f2328; }
+  .light .bar { background: rgba(255,255,255,.88); }
+  .light .go, .light .q:hover, .light .toast.bad { color: #fff; }
+  .light .x { color: #57606a; }
+  .light .x:hover { color: #1f2328; background: rgba(0,0,0,.1); }
+  .light .menu, .light .toast:not(.bad) { background: rgba(255,255,255,.98); }
+  .light .item { border-top-color: rgba(0,0,0,.1); }
+  .light .item:hover { background: rgba(37,99,235,.16); }
+  .light div.item:hover { background: transparent; }
+  .light .sub { color: #57606a; }
+  .light .q { background: rgba(0,0,0,.08); }
+  .light .q:hover { background: #2563eb; }
+  .light .q.def { box-shadow: inset 0 0 0 1px #2563eb; }
   [hidden] { display: none !important; }
 </style>
 <div class="wrap">
   <div class="bar">
-    <button class="go" title="Download this video with U-loader">
+    <button class="go" title="Download this video with Open Download Manager">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg>
-      <span>U-loader</span>
+      <span>ODM</span>
     </button>
     <button class="x" title="Hide for this video">&times;</button>
   </div>
@@ -86,6 +100,17 @@
     // in fullscreen only the fullscreen element's subtree is visible
     const parent = document.fullscreenElement || document.documentElement;
     if (parent && host.parentNode !== parent) parent.appendChild(host);
+  }
+
+  // Is the page light? Its background decides; without one, the color scheme
+  // the page is shown in.
+  function pageIsLight() {
+    for (const el of [document.body, document.documentElement]) {
+      const m = el && /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(getComputedStyle(el).backgroundColor);
+      if (m && (m[4] === undefined || Number(m[4]) > 0.5)) return 0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3] > 140;
+    }
+    const scheme = getComputedStyle(document.documentElement).colorScheme;
+    return !/dark/.test(scheme) || (/light/.test(scheme) && !matchMedia("(prefers-color-scheme: dark)").matches);
   }
 
   function usable(v) {
@@ -110,6 +135,7 @@
   function show(v) {
     if (!enabled || !usable(v)) return;
     if (current !== v) closeMenu();
+    wrap.classList.toggle("light", pageIsLight());
     current = v;
     attach();
     host.style.display = "block";
@@ -271,14 +297,14 @@
     if (busy) return;
     busy = true;
     menu.hidden = true;
-    say("Sending to U-loader…");
+    say("Sending to Open Download Manager…");
     const r = await ask({ type: "download", job });
     busy = false;
-    if (r && r.ok) say("✓ Sent to U-loader");
+    if (r && r.ok) say("✓ Sent to Open Download Manager");
     else {
-      const err = (r && r.error) || "U-loader is not reachable";
+      const err = (r && r.error) || "Open Download Manager is not reachable";
       say(/native messaging|not found|forbidden|not connected/i.test(err)
-            ? "U-loader is not connected - run \"uloader --install\" once" : "Failed: " + err, true);
+            ? "Open Download Manager is not connected - run \"odm --install\" once" : "Failed: " + err, true);
     }
   }
 
@@ -309,7 +335,7 @@
         row.className = "qrow";
         b.append(row);
         // Best and Audio right away; the heights this video really has
-        // follow when U-loader has looked (#9); the full list if it can't
+        // follow when Open Download Manager has looked (#9); the full list if it can't
         fillQualities(row, o.job, null);
         ask({ type: "qualities" }).then((r) => {
           if (!row.isConnected) return;

@@ -12,7 +12,7 @@ import uitest as U  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-EXE = os.path.join(HERE, "build", "uloader-gui.exe")
+EXE = os.path.join(HERE, "build", "odm-gui.exe")
 FIX = os.path.abspath(os.path.join(HERE, "..", "fixture"))
 T = os.path.join(HERE, "t2")
 DATA, OUT, JOBS, SHOTS = (os.path.join(T, d) for d in ("data", "out", "jobs", "shots"))
@@ -70,7 +70,7 @@ def main():
                             os.path.join(T, "srv.log")])
     base = "http://127.0.0.1:%d" % port
     time.sleep(0.8)
-    p = U.start_gui(EXE, DATA, env_extra={"ULOADER_TRACE": TRACE})
+    p = U.start_gui(EXE, DATA, env_extra={"ODM_TRACE": TRACE})
     try:
         main = U.find_main()
         time.sleep(0.5)
@@ -103,7 +103,7 @@ def main():
         ok("paused download has partial files", os.path.exists(part))
         n0 = U.item_count(main)
         U.command(main, "DELETEFILE")
-        box = U.find_dialog(p.pid, "U-loader", 5)
+        box = U.find_dialog(p.pid, "Open Download Manager", 5)
         U.capture(box, os.path.join(SHOTS, "confirm_delete.png"))
         U.user32.PostMessageW(box, U.WM_COMMAND, 1, 0)       # IDOK
         U.wait_for(lambda: U.item_count(main) == n0 - 1, 5, what="row removed")
@@ -119,9 +119,9 @@ def main():
         U.wait_for(lambda: U.item_count(main) == n0 - 1, 5, what="Del key")
         ok("Del key removes a finished download, file kept", os.path.exists(os.path.join(OUT, "done.bin")))
 
-        # The clipboard is shared: a real U-loader that watches it would pop up its own dialog
+        # The clipboard is shared: a real Open Download Manager that watches it would pop up its own dialog
         if U.real_window():
-            print("  SKIP  clipboard: a real U-loader window is open and would see the test links")
+            print("  SKIP  clipboard: a real Open Download Manager window is open and would see the test links")
         else:
             # Ctrl+V command: two links on the clipboard are added at once
             saved_clip = U.get_clipboard()
@@ -168,6 +168,11 @@ def main():
         U.send_job(main, U.write_job(os.path.join(JOBS, "e.txt"), url=base + "/r/big30.bin?kbps=150", dir=OUT,
                                      name="q2.bin"))
         time.sleep(1.5)
+        try:                                                  # the list is saved a moment after a change
+            U.wait_for(lambda: {"q1.bin", "q2.bin"} <= {r.get("out_name") for r in U.read_list(DATA)}, 8, 0.3,
+                       what="both in the saved list")
+        except TimeoutError:
+            pass
         sts = {r.get("out_name"): r.get("state") for r in U.read_list(DATA)}
         ok("max simultaneous = 1 is respected", sts.get("slow1.bin") == "running" and
            sts.get("q1.bin") == "queued" and sts.get("q2.bin") == "queued", str(sts))
@@ -182,7 +187,7 @@ def main():
         sts = {r.get("out_name"): r.get("state") for r in U.read_list(DATA)}
         ok("running download saved as paused, queued ones as queued (they load back paused)",
            sts.get("slow1.bin") == "paused" and sts.get("q1.bin") == "queued", str(sts))
-        p = U.start_gui(EXE, DATA, env_extra={"ULOADER_TRACE": TRACE})
+        p = U.start_gui(EXE, DATA, env_extra={"ODM_TRACE": TRACE})
         main = U.find_main()
         time.sleep(1.5)
         sts = {r.get("out_name"): r.get("state") for r in U.read_list(DATA)}

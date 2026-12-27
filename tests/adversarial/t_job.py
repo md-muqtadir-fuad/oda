@@ -1,4 +1,4 @@
-"""--job (job file from the browser bridge) tests.  python -I t_job.py   (ULOADER_EXE = v2 build)"""
+"""--job (job file from the browser bridge) tests.  python -I t_job.py   (ODM_EXE = v2 build)"""
 import os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *  # noqa
@@ -33,7 +33,7 @@ def main():
         ck = os.path.join(d, "cookies.txt")
         open(ck, "w").write("# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tSECRET\n")
         job = os.path.join(d, "a.job")
-        open(job, "w", newline="\n", encoding="utf-8").write("U-LOADER-JOB 1\nurl=%s\nmode=direct\nname=..\..\COM\u00b9.bin\ndir=%s\ncookies=%s\n"
+        open(job, "w", newline="\n", encoding="utf-8").write("ODM-JOB 1\nurl=%s\nmode=direct\nname=..\..\COM\u00b9.bin\ndir=%s\ncookies=%s\n"
                                            % (S.url("/f/f.bin"), out, ck))
         rc, txt = runjob(job, d)
         report("--job: name 'COM\u00b9.bin' (device) through the browser bridge", rc == 0 and len(os.listdir(out)) == 1,

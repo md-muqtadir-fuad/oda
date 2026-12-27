@@ -1,5 +1,5 @@
 /*
- * U-loader parser fuzz / invariant harness.
+ * Open Download Manager parser fuzz / invariant harness.
  * Includes every source file into one translation unit so static parsers
  * (disposition_filename, hls_attr, parse_media, parse_master, json_string,
  * parse_headers_json, load_state) can be called directly.
@@ -26,7 +26,7 @@
 #include "../../review-v2/src/task.c"
 #include "../../review-v2/src/host.c"
 #else
-#define main uloader_main
+#define main odm_main
 #include "../../review-v1/src/util.c"
 #include "../../review-v1/src/http.c"
 #include "../../review-v1/src/engine.c"
@@ -484,7 +484,7 @@ static void fuzz_job(int it)
 {
     snprintf(g_ctx, sizeof g_ctx, "job_write/job_load");
     static const char *fld[] = { "a", "=", "\n", "\r", "url=http://evil/", "dir=C:\\x", "\x01", " ", "cookies=",
-        "\xE0\xA6\xAC", "name=..\\..\\x", "%", "\t", "U-LOADER-JOB 1" };
+        "\xE0\xA6\xAC", "name=..\\..\\x", "%", "\t", "ODM-JOB 1" };
     for (int i = 0; i < it; i++) {
         char *v[6];
         for (int k = 0; k < 6; k++) {

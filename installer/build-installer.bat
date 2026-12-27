@@ -1,12 +1,12 @@
 @echo off
-rem Builds the U-loader setup program: installer\out\U-loader-Setup-<version>.exe
-rem   1. builds uloader.exe and uloader-gui.exe (build.bat)
+rem Builds the Open Download Manager setup program: installer\out\Open-Download-Manager-Setup-<version>.exe
+rem   1. builds odm.exe and odm-gui.exe (build.bat)
 rem   2. collects the helper programs into installer\bin\ (each one optional):
-rem        yt-dlp.exe  - next to uloader.exe in the project folder, or on PATH
+rem        yt-dlp.exe  - next to odm.exe in the project folder, or on PATH
 rem        ffmpeg.exe  - the small build: run  sh installer\build-ffmpeg.sh  first (Git Bash)
 rem        deno.exe    - on PATH        (winget install DenoLand.Deno)
 rem      A missing one is left out of the setup's components.
-rem   3. compiles uloader.iss with Inno Setup 6 (winget install JRSoftware.InnoSetup)
+rem   3. compiles odm.iss with Inno Setup 6 (winget install JRSoftware.InnoSetup)
 setlocal
 cd /d "%~dp0"
 
@@ -20,7 +20,7 @@ rem never the 200+ MB FFmpeg from PATH: only the small build made by build-ffmpe
 if exist bin\ffmpeg.exe (echo   ffmpeg.exe: the small build in installer\bin) else (echo   ffmpeg.exe: not built - run  sh installer\build-ffmpeg.sh  - the setup will not include it)
 call :collect deno.exe ""
 
-rem the licence page (plain text): U-loader's licence, then the helper programs
+rem the licence page (plain text): Open Download Manager's licence, then the helper programs
 copy /y /b ..\LICENSE + third-party.txt out\license.txt >nul
 
 set "ISCC="
@@ -31,13 +31,13 @@ if not defined ISCC (
     echo Inno Setup 6 was not found. Install it with:  winget install JRSoftware.InnoSetup
     exit /b 1
 )
-"%ISCC%" /Q uloader.iss
+"%ISCC%" /Q odm.iss
 if errorlevel 1 (
     echo Building the setup failed.
     exit /b 1
 )
 echo.
-for %%F in (out\U-loader-Setup-*.exe) do echo Built %%F
+for %%F in (out\Open-Download-Manager-Setup-*.exe) do echo Built %%F
 exit /b 0
 
 rem :collect NAME PREFERRED-PATH  - copy a helper program into bin\ if it can be found

@@ -1,4 +1,4 @@
-"""End-to-end test of uloader-gui.exe against a local throttling server."""
+"""End-to-end test of odm-gui.exe against a local throttling server."""
 import os
 import shutil
 import socket
@@ -13,13 +13,13 @@ import uitest as U  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-EXE = os.path.join(HERE, "build", "uloader-gui.exe")
+EXE = os.path.join(HERE, "build", "odm-gui.exe")
 FIX = os.path.abspath(os.path.join(HERE, "..", "fixture"))
 T = os.path.join(HERE, "t1")
 DATA, OUT, JOBS, SHOTS = (os.path.join(T, d) for d in ("data", "out", "jobs", "shots"))
 BIG30, BIG = os.path.join(FIX, "big30.bin"), os.path.join(FIX, "big.bin")
 TRACE = os.path.join(T, "trace.txt")
-TR = {"ULOADER_TRACE": TRACE}
+TR = {"ODM_TRACE": TRACE}
 
 results = []
 pings = []
@@ -201,10 +201,10 @@ def main():
         ok("404 shows as error", states.get("missing-file.zip") == "error")
 
         # ---------------- 6. clipboard watch -> Add dialog ---------------------------------
-        # The clipboard is shared: a real U-loader window that watches it would
+        # The clipboard is shared: a real Open Download Manager window that watches it would
         # pop up its own Add dialog for these test links. Only with no such window.
         if U.real_window():
-            print("  SKIP  clipboard watch: a real U-loader window is open and would see the test links")
+            print("  SKIP  clipboard watch: a real Open Download Manager window is open and would see the test links")
         else:
             clip_saved = U.get_clipboard()
             link = base + "/files/new-release-2.1.zip"
@@ -229,8 +229,8 @@ def main():
         sd = U.find_dialog(p.pid, "Settings", 5)
         time.sleep(0.5)
         U.capture(sd, os.path.join(SHOTS, "settings_dialog.png"))
-        U.user32.PostMessageW(sd, U.WM_COMMAND, 1110, 0)      # "Add to browser..." (no uloader.exe here)
-        guide = U.find_dialog(p.pid, "Add U-loader to your browser", 5)
+        U.user32.PostMessageW(sd, U.WM_COMMAND, 1110, 0)      # "Add to browser..." (no odm.exe here)
+        guide = U.find_dialog(p.pid, "Add Open Download Manager to your browser", 5)
         ok("Add to browser opens the step-by-step window", guide)
         ok("UI stays responsive meanwhile", U.ping(main) is not None)
         if guide:
