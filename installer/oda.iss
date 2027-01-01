@@ -7,7 +7,7 @@
 #define AppName      "Open Download Accelerator"
 #define AppVersion   "1.5.0"
 #define AppPublisher "Md. Muqtadir Fuad"
-#define AppURL       "https://github.com/md-muqtadir-fuad/odm"
+#define AppURL       "https://github.com/md-muqtadir-fuad/oda"
 
 #define HaveYtdlp    FileExists(AddBackslash(SourcePath) + "bin\yt-dlp.exe")
 #define HaveFfmpeg   FileExists(AddBackslash(SourcePath) + "bin\ffmpeg.exe")

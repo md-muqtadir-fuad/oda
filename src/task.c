@@ -870,7 +870,7 @@ char *job_write(const char *url, const char *mode, const char *referer, const ch
 /* ------------------------------------------------------------------ */
 /* Open Download Accelerator's own updates (#11)                                        */
 /* ------------------------------------------------------------------ */
-#define UL_RELEASES_API "https://api.github.com/repos/md-muqtadir-fuad/odm/releases/latest"
+#define UL_RELEASES_API "https://api.github.com/repos/md-muqtadir-fuad/oda/releases/latest"
 #define UL_ACCOUNT      "https://github.com/md-muqtadir-fuad/"
 /* the file of a release that is for this system */
 #ifdef _WIN32

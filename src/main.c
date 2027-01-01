@@ -376,7 +376,7 @@ int main(int argc, char **args)
             int r = release_check(&rel, err, sizeof err);
             if (r > 0) {
                 ul_log(LOG_OK, "Open Download Accelerator %s is available (you have %s): %s", rel.version, UL_VERSION,
-                       rel.page[0] ? rel.page : "https://github.com/md-muqtadir-fuad/odm/releases");
+                       rel.page[0] ? rel.page : "https://github.com/md-muqtadir-fuad/oda/releases");
                 if (rel.setup_url[0]) ul_log(LOG_DIM, "  setup: %s", rel.setup_url);
             } else if (r == 0) {
                 if (rel.version[0]) ul_log(LOG_OK, "You have the latest version (%s).", UL_VERSION);

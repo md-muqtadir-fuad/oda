@@ -39,12 +39,10 @@ The logo in the setup comes from `installer\pictures\`. When the logo changes, r
    video, uninstall.
 5. Publish a GitHub release named `v<version>` with the setup attached as
    `Open-Download-Accelerator-Setup-<version>.exe` - installed copies find it there and offer
-   the update (see below). For a while, attach the same file a second time as
-   `Open-Download-Manager-Setup-<version>.exe`: version 1.4.0, which had that name, only
-   looks for it. Version 1.3.0 (U-loader) sees the release too, but
-   opens its page instead of installing it: it only trusts files at the
-   repository's old address. Attach `Open-Download-Accelerator-Tiny-<version>.zip` too. Also attach the FFmpeg source tarball named in
-   `build-ffmpeg.sh` (and its `.asc`) and link it in the release notes, as
+   the update (see below). Versions up to 1.4.0 see the release too, but open its
+   page instead of installing it: they only trust files at the repository's
+   earlier address. Attach `Open-Download-Accelerator-Tiny-<version>.zip` too.
+   Also attach the FFmpeg source tarball named in `build-ffmpeg.sh` (and its `.asc`) and link it in the release notes, as
    [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) promises (LGPL;
    FFmpeg asks for the source next to the binary).
 6. Point the download links at the new setup: the button and version line in

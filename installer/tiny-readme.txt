@@ -13,4 +13,4 @@ Nothing to install: unzip the folder anywhere and start oda-gui.exe
 - To remove the program, run "oda --uninstall" and delete the folder. Settings
   and the download list are in %APPDATA%\Open Download Accelerator.
 
-https://md-muqtadir-fuad.github.io/odm/
+https://md-muqtadir-fuad.github.io/oda/

@@ -4545,7 +4545,7 @@ static void update_ask(void)
     modal_end();
     if (r != IDYES) return;                       /* asked again at the next daily check */
     if (!self) {
-        wchar_t *w = u8_to_w(g_upd_rel.page[0] ? g_upd_rel.page : "https://github.com/md-muqtadir-fuad/odm/releases");
+        wchar_t *w = u8_to_w(g_upd_rel.page[0] ? g_upd_rel.page : "https://github.com/md-muqtadir-fuad/oda/releases");
         ShellExecuteW(g_hwnd, L"open", w, NULL, NULL, SW_SHOWNORMAL);
         free(w);
         return;
