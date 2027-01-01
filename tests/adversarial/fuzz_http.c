@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Linux: random and damaged web answers and compressed data for src/posix/winhttp.c and
  * inflate.c, over a real socket pair. Nothing may crash or hang. Built and run by fuzz.py.

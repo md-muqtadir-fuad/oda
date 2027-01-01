@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Does an FFmpeg build do everything Open Download Accelerator needs? (#12)
 
     python -I tests\\ffmpeg_e2e.py FFMPEG_TO_TEST [oda.exe]

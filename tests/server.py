@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Open Download Accelerator test server: one HTTP server that can misbehave on purpose.
 
     python -I tests/server.py PORT ROOTDIR LOGFILE

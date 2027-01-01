@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator on Linux - the part of WinHTTP that http.c uses (winhttp.c).
  * The numbers are WinHTTP's own, so messages and logs read the same everywhere.

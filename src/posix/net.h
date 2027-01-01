@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Open Download Accelerator on Linux - inside src/posix only */
 #ifndef ODA_POSIX_NET_H
 #define ODA_POSIX_NET_H

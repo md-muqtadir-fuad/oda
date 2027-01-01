@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * What oda needs from Mbed TLS 3.6: a TLS 1.2 / 1.3 client with the ciphers, curves and
  * signatures web servers use today, SHA-1/SHA-256 (torrents, checksums) and AES (HLS).

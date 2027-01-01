@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Test helper: stands in for Open-Download-Accelerator-Setup-<version>.exe in the update
    test. It installs nothing; it writes the command line it was started
    with to the file named by FAKE_SETUP_LOG and exits.

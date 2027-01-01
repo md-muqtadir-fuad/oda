@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.2 (2027-01-02)
+
+### Changed
+- **New license: Open Download Accelerator is now open source under the GNU General Public License, version 3
+  (GPLv3)**, Copyright (C) Big M Lab. Everybody may use it, also at work, and study, share and change it; whoever
+  shares it must pass on the source code under the same license. Versions 1.3.0 to 1.5.1 stay under the PolyForm
+  Noncommercial License.
+- The setup, the program's details in Windows and the website name Big M Lab as the publisher.
+
 ## 1.5.1 (2027-01-02)
 
 ### Changed

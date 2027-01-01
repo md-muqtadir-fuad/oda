@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator - helpers: memory, strings, UTF-8, JSON, cookies, files,
  * console and child processes. The parts inside #ifdef _WIN32 have their Linux

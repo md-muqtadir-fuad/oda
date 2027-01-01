@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Helpers to drive and inspect the Open Download Accelerator window from Python (ctypes)."""
 import ctypes
 import ctypes.wintypes as W

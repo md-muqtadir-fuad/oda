@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """End-to-end test of oda-gui.exe against a local throttling server."""
 import os
 import shutil

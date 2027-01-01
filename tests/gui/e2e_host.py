@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Browser path end to end: fake browser (kill-on-close job) -> oda.exe native host
 -> GUI started through Explorer with --job -> download. Then a second request goes to the
 running window over WM_COPYDATA, and "open" shows it. Uses the real %APPDATA%\\Open Download Accelerator

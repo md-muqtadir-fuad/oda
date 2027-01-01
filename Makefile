@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 # Open Download Accelerator - build with MinGW-w64 gcc:  make        (or run build.bat)
 #   oda.exe       command line + browser bridge
 #   oda-gui.exe   the window

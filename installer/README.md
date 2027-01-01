@@ -64,7 +64,7 @@ are large and have their own release cycles).
 
 ## What the setup does
 
-- Licence page: Open Download Accelerator's licence followed by the third-party notices.
+- Licence page: the copyright notice (`notice.txt`), the GNU GPL and the third-party notices.
 - Components: Open Download Accelerator (always), yt-dlp, FFmpeg, Deno.
 - Options: connect the browsers (`oda --install`, on by default), a
   desktop icon, start with Windows in the notification area.

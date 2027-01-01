@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """What the tests do differently on Windows and Linux (import it with tests/ in sys.path)."""
 import os
 import shutil

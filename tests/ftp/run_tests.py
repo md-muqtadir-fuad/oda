@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """FTP test matrix for Open Download Accelerator (Python 3.8, stdlib only).
 
     python -I run_tests.py                 all local tests

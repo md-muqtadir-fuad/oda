@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator - fast multi-connection downloader for Windows and Linux
  * Shared declarations.
@@ -31,7 +32,7 @@ _Static_assert(sizeof(void *) == 8, "Open Download Accelerator is built for 64-b
 
 #define UL_NAME        "Open Download Accelerator"
 #define UL_PRODUCT     "OpenDownloadAccelerator"   /* the name where spaces are not allowed (User-Agent) */
-#define UL_VERSION     "1.5.1"
+#define UL_VERSION     "1.5.2"
 #define UL_MAX_CONN    32
 #define UL_MAX_HEADERS 48
 #define UL_SEGVIEW     64          /* resolution of the progress segment map */
@@ -459,7 +460,7 @@ int ytdlp_self_update(const ul_task *t, char *msg, size_t msglen);
 /* Open Download Accelerator's own updates (#11): the latest release on GitHub (or
    ODA_UPDATE_URL, for tests). */
 typedef struct {
-    char    version[32];         /* "1.5.1" */
+    char    version[32];         /* "1.5.2" */
     char    page[512];           /* the release page */
     char    setup_url[1024];     /* the setup attached to it, "" = none */
     char    setup_name[128];

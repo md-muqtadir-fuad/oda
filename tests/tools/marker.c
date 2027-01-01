@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Test helper: a program that must never be run. If it is, it leaves
    "<its own path>.ran" behind as evidence. */
 #include <stdio.h>

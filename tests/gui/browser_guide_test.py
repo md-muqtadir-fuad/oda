@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """The "Add Open Download Accelerator to your browser" window (#13).
 
   1. first start, the extension never connected: the window appears with the extension folder

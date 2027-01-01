@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator on Linux - the counterparts of the #ifdef _WIN32 parts of
  * util.c: text conversion, files and folders, helper programs, the terminal.

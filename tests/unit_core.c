@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Unit tests for the core helpers (util.c, task.c helpers).
    Build:
      gcc -O0 -g -std=gnu11 -Isrc tests/unit_core.c src/util.c src/http.c src/ftp.c src/engine.c src/hls.c

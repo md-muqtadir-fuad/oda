@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Random and damaged input for everything that reads from the internet or from files:
 
     python tests/adversarial/fuzz.py [rounds] [seed]

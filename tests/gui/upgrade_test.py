@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """First start after the program was renamed (U-loader up to version 1.3.0, Open Download Manager in 1.4.0).
 
   1. the old settings and download list show up in the window

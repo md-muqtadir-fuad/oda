@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Hostile/quirky HTTP server for Open Download Accelerator tests.
 
 usage: python -I evilserver.py PORT ROOT LOGFILE

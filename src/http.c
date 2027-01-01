@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator - HTTP(S) client built on WinHTTP (ships with Windows; handles
  * TLS and proxies without any third-party library). Redirects are followed

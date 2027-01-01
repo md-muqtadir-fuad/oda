@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Configurable yt-dlp stand-in (test helper).
  *   - always creates "<its own exe path>.ran" (proves it was executed)
  *   - FAKE_YTDLP_LOG: write the raw command line, then each argv[] as parsed by the CRT, one per line

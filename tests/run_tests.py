@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 r"""Open Download Accelerator regression suite.
 
     python -I tests/run_tests.py [path\to\oda.exe] [-k substring]

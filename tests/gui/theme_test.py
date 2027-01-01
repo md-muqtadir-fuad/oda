@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """The dark and the light theme (#20).
 
   1. first start (no settings file): dark; settings from before there was a theme: light

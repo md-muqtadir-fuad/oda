@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Native-messaging host (host.c) tests: plays the browser side.
 python -I t_host.py [name-substring ...]      (ODA_EXE must point at a v2 build)
 The "download" test spawns `oda --job` in a new console; it is killed afterwards."""

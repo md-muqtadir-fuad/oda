@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Pack the tiny Open Download Accelerator: the program and its browser extension, nothing else.
 
     python -I installer/build-tiny.py

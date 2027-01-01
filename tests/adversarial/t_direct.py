@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Direct-download (engine.c / http.c / main.c) adversarial tests.
 
 python -I t_direct.py [test-name-substring ...]

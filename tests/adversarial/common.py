@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Shared helpers for the Open Download Accelerator adversarial tests (python -I)."""
 import hashlib
 import os

@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Send Ctrl+C (default) or Ctrl+Break ("break") to the console of process <pid>.
    Build: gcc -O1 sendctrl.c -o sendctrl.exe ; run: sendctrl.exe <pid> [break] */
 #include <windows.h>

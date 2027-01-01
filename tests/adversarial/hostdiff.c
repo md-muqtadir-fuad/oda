@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Compare Open Download Accelerator's url_host() (used to pick cookies) with the host WinHTTP
    actually connects to (WinHttpCrackUrl). Any difference can leak cookies.
    Build: gcc -O1 -std=gnu11 -DSRC2 hostdiff.c -o hostdiff.exe -static -lwinhttp -lbcrypt -lws2_32 -lshell32 -lole32 -loleaut32 -luuid -ladvapi32

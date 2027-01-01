@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Link-time free() poisoning for use-after-free detection (test helper).
    Every free()d block is overwritten with 0xDD and never reused, so a later
    read through a dangling pointer sees garbage instead of stale-but-valid data.

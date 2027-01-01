@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Unit tests for src/torrent.c (bencode, magnets, path safety, piece->file
    mapping, and regression tests for the audit findings).
    Build: gcc -std=gnu11 -I src tests/torrent/test_bt.c src/util.c src/http.c src/ftp.c

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 # Builds Open Download Accelerator for Linux: one program file, "oda", that needs nothing
 # else on the computer.
 #

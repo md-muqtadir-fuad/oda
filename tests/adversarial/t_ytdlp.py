@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """yt-dlp bridge / process-launch tests.   python -I t_ytdlp.py [name-substring ...]
 Needs adv\\harness\\fake_ytdlp2.exe (gcc -O1 -municode fake_ytdlp2.c -o fake_ytdlp2.exe)."""
 import os

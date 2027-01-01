@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* DHT-only probe: runs the torrent.c DHT code for N seconds for an
    info-hash and prints when routers resolve and peers arrive. No TCP. */
 #include "torrent.c"

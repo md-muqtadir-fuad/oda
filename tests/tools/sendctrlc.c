@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Send a real Ctrl+C to the console of process <pid> (test helper). */
 #include <windows.h>
 #include <stdlib.h>

@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator - BitTorrent: .torrent files and magnet links (BitTorrent v1;
  * hybrid v1/v2 torrents download through their v1 half).

@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Run every Open Download Accelerator adversarial suite against one binary.
 
 python -I run_all.py <path\\to\\oda.exe> [--v2]

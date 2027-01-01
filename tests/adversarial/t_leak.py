@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Resource-leak test: a 200-entry -i queue; samples handle count / private bytes / threads.
 python -I t_leak.py [count]"""
 import os

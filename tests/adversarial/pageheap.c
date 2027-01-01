@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Poor man's page heap for MinGW (test helper, no admin rights needed).
    Wraps malloc/calloc/realloc/free of Open Download Accelerator's own objects:
      - every block gets its own VirtualAlloc region, right-aligned against a

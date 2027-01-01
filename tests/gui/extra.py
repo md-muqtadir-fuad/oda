@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """More GUI checks: context menu, delete with file, Del key, tray icon, settings apply, exit with a dialog open."""
 import ctypes
 import ctypes.wintypes as W

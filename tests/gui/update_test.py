@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Open Download Accelerator's own update in the window (#11), against a fake GitHub release on a local server.
 
   1. nothing newer: "Check for updates" says so

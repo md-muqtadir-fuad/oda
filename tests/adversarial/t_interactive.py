@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Interactive-mode tests: Ctrl+C while a connection is stalled, then keep using the session.
 python -I t_interactive.py [name-substring ...]
 Uses adv/harness/sendctrl.exe to deliver Ctrl+Break (or Ctrl+C with CTRL_KIND=c) to oda's own (hidden) console."""

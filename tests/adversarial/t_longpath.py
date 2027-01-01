@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Long-path (> MAX_PATH) downloads, direct + HLS, with kill/resume.  python -I t_longpath.py"""
 import os
 import subprocess

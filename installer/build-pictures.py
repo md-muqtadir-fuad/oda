@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Makes the pictures of the setup in installer/pictures/ from installer/logo-mark.png (the logo without its
 blue square): corner-*.png for the upper right corner of every page, side-*.png for the left of the last page.
 

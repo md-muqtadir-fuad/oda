@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator - command line front-end.
  *
@@ -63,7 +64,10 @@ static void usage(void)
         "  -h, --help            show this help\n"
         "  -v, --version         show the version\n"
         "\n"
-        "Ctrl+C pauses a download; run the same command again to resume.\n");
+        "Ctrl+C pauses a download; run the same command again to resume.\n"
+        "\n"
+        "Copyright (C) 2026-2027 Big M Lab. Free software under the GNU GPL version 3,\n"
+        "without any warranty. Source code: https://github.com/md-muqtadir-fuad/oda\n");
 }
 
 #ifdef _WIN32

@@ -1,3 +1,4 @@
+// Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 // End-to-end test of the browser extension with a real Chromium browser.
 //
 //   node tests/browser_e2e.mjs <browser.exe> <extension dir> <server base URL> <out dir> <capture-name>

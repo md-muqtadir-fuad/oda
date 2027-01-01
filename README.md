@@ -38,11 +38,11 @@
 
 ## Install on Windows
 
-Download **[Open-Download-Accelerator-Setup-1.5.1.exe](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/Open-Download-Accelerator-Setup-1.5.1.exe)**
+Download **[Open-Download-Accelerator-Setup-1.5.2.exe](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.2/Open-Download-Accelerator-Setup-1.5.2.exe)**
 (54 MB) and run it. Older versions are on the [Releases](https://github.com/md-muqtadir-fuad/oda/releases) page.
 It installs for your account only and can include yt-dlp, FFmpeg and Deno.
 
-**Portable version:** [Open-Download-Accelerator-Tiny-1.5.1.zip](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/Open-Download-Accelerator-Tiny-1.5.1.zip)
+**Portable version:** [Open-Download-Accelerator-Tiny-1.5.2.zip](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.2/Open-Download-Accelerator-Tiny-1.5.2.zip)
 is under 0.5 MB (1 MB unpacked): unpack it anywhere, also on a USB stick, and start `oda-gui.exe`. It has the window,
 the command line and the browser extension. Only video sites need yt-dlp; `oda --get-ytdlp` adds it.
 
@@ -53,8 +53,8 @@ Windows may say *"Windows protected your PC"* for a new program: choose
 
 The command line version is one file of about 0.5 MB that needs nothing else, so it also runs on small devices:
 a Raspberry Pi, a NAS, a router. Get the archive for the processor:
-**[oda-1.5.1-linux-x86_64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/oda-1.5.1-linux-x86_64.tar.gz)** for PCs, or
-**[oda-1.5.1-linux-arm64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/oda-1.5.1-linux-arm64.tar.gz)**
+**[oda-1.5.2-linux-x86_64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.2/oda-1.5.2-linux-x86_64.tar.gz)** for PCs, or
+**[oda-1.5.2-linux-arm64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.2/oda-1.5.2-linux-arm64.tar.gz)**
 for 64-bit ARM devices (`uname -m` says `aarch64`). Then:
 
 ```
@@ -167,7 +167,8 @@ Not supported: FTPS, DRM-protected video (Netflix, Spotify, ...), seeding torren
 ## Questions and answers
 
 **Is Open Download Accelerator free?**
-Yes, for non-commercial use. There are no ads and no account, and the complete source code is here. See [License](#license).
+Yes, for everyone, at home and at work. There are no ads and no account. It is open source: the complete source code
+is here, under the GNU GPL version 3. See [License](#license).
 
 **Why are downloads faster with a download manager?**
 Many servers limit the speed of each connection. Open Download Accelerator loads several parts of a file at the same time
@@ -230,9 +231,13 @@ file's header explains how to run it.
 
 ## License
 
-Free for non-commercial use under the
-[PolyForm Noncommercial License 1.0.0](LICENSE).
-Versions before 1.3.0 were released under MIT.
+Copyright (C) 2026-2027 [Big M Lab](https://bigmlab.com)
+
+Open Download Accelerator is free and open-source software under the
+[GNU General Public License, version 3](LICENSE) (GPLv3). You may use, study, share and change it; if you
+share it, changed or not, you must pass on the source code under the same license. It comes without any warranty.
+
+Versions 1.3.0 to 1.5.1 were released under the PolyForm Noncommercial License 1.0.0, earlier versions under MIT.
 Bundled tools keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Screenshots

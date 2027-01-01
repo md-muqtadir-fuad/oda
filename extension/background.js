@@ -1,3 +1,4 @@
+// Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 // Open Download Accelerator browser extension - background service worker.
 //
 // * Right-click menus: send a link / media / page to Open Download Accelerator.

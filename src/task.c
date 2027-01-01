@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator - tasks: one download, run the same way by the console, the
  * GUI and the browser bridge. Dispatches each link to the right engine:

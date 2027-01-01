@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /* Ask Windows which names are DOS devices (GetFullPathNameW oracle).
    Build: gcc -O1 devname.c -o devname.exe ; run: devname.exe */
 #include <windows.h>

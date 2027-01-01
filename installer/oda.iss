@@ -1,3 +1,4 @@
+; Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 ; Open Download Accelerator setup program (Inno Setup 6).  Build it with build-installer.bat,
 ; which builds Open Download Accelerator, collects the helper programs into bin\ and runs ISCC.
 ;
@@ -5,8 +6,8 @@
 ; (no administrator rights), with yt-dlp, FFmpeg and Deno as optional parts.
 
 #define AppName      "Open Download Accelerator"
-#define AppVersion   "1.5.1"
-#define AppPublisher "Md. Muqtadir Fuad"
+#define AppVersion   "1.5.2"
+#define AppPublisher "Big M Lab"
 #define AppURL       "https://github.com/md-muqtadir-fuad/oda"
 
 #define HaveYtdlp    FileExists(AddBackslash(SourcePath) + "bin\yt-dlp.exe")
@@ -45,6 +46,7 @@ WizardStyle=modern
 AppMutex=OpenDownloadAcceleratorSingleInstance,OpenDownloadManagerSingleInstance,ULoaderWindowSingleInstance
 CloseApplications=yes
 VersionInfoVersion={#AppVersion}.0
+VersionInfoCopyright=Copyright (C) 2026-2027 {#AppPublisher}. GNU GPL version 3
 
 [Types]
 Name: "full";   Description: "Everything (recommended)"

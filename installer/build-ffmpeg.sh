@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 # Builds the small FFmpeg that the setup includes: installer/bin/ffmpeg.exe (#12).
 #
 # Open Download Accelerator uses FFmpeg only to join a video and an audio stream and to turn

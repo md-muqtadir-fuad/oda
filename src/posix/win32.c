@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator on Linux - threads, files, time, sockets and hashing behind
  * the Windows names the shared code uses (see windows.h here).

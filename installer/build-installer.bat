@@ -1,4 +1,5 @@
 @echo off
+rem Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 rem Builds the Open Download Accelerator setup program: installer\out\Open-Download-Accelerator-Setup-<version>.exe
 rem   1. builds oda.exe and oda-gui.exe (build.bat)
 rem   2. collects the helper programs into installer\bin\ (each one optional):
@@ -20,8 +21,8 @@ rem never the 200+ MB FFmpeg from PATH: only the small build made by build-ffmpe
 if exist bin\ffmpeg.exe (echo   ffmpeg.exe: the small build in installer\bin) else (echo   ffmpeg.exe: not built - run  sh installer\build-ffmpeg.sh  - the setup will not include it)
 call :collect deno.exe ""
 
-rem the licence page (plain text): Open Download Accelerator's licence, then the helper programs
-copy /y /b ..\LICENSE + third-party.txt out\license.txt >nul
+rem the licence page (plain text): the copyright notice, the GNU GPL, then the helper programs
+copy /y /b notice.txt + ..\LICENSE + third-party.txt out\license.txt >nul
 
 set "ISCC="
 for %%P in ("%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" "%ProgramFiles%\Inno Setup 6\ISCC.exe") do (

@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator parser fuzz / invariant harness.
  * Includes every source file into one translation unit so static parsers

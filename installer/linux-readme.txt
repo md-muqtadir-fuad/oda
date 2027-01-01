@@ -41,4 +41,6 @@ folder, .oda-temp, next to the files; "oda --clean" deletes what is no longer ne
 There is no window on Linux yet; that is for Windows.
 
 https://bigmlab.com/oda
-Free for non-commercial use, see LICENSE.txt. Included libraries: THIRD-PARTY.txt.
+Copyright (C) 2026-2027 Big M Lab. Free software under the GNU General Public License,
+version 3, without any warranty: see LICENSE.txt. Included libraries: THIRD-PARTY.txt.
+Source code: https://github.com/md-muqtadir-fuad/oda

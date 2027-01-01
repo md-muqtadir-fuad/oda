@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator on Linux - HTTP/1.1 client behind the WinHTTP calls http.c makes:
  * connections are kept and used again, names are looked up once, proxies, chunked and

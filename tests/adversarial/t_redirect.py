@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Redirect / cookie-scoping tests for the v2 HTTP layer.  python -I t_redirect.py
 Two servers: A on 127.0.0.1, B reached as "localhost" (a different host name)."""
 import os

@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Random and damaged .torrent files, magnet links and tracker answers: nothing may crash,
  * and no file may land outside the download folder. Built and run by fuzz.py.

@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Acts like a browser talking to the native host: puts itself into a kill-on-close
 job object (no breakaway allowed), runs oda.exe as the native messaging host and
 sends one or more messages. Prints each JSON reply on its own line.

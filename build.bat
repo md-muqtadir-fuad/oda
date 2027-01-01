@@ -1,4 +1,5 @@
 @echo off
+rem Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 rem Build Open Download Accelerator with MinGW-w64 gcc (no other libraries needed).
 rem setlocal: the caller keeps its own folder and variables (CFLAGS, ...)
 setlocal

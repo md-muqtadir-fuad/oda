@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """BitTorrent test lab for Open Download Accelerator (Python 3.8, stdlib only).
 
   python -I btlab.py mkdata DIR                      sample files (odd sizes, nested, unicode, empty file)

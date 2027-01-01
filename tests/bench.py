@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """Download speed benchmark (#17): time to finish, connections opened and requests per file.
 
     python -I tests/bench.py oda.exe [other.exe ...] [-k SCENARIO] [-n RUNS] [-c CONNECTIONS]

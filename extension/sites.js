@@ -1,3 +1,4 @@
+// Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 // The "never catch from these sites" list, shared by the background worker
 // and the popup.
 //   example.com      this site and everything below it (dl.example.com)

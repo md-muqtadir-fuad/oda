@@ -1,14 +1,14 @@
 # Third-party notices
 
-Open Download Accelerator's own code (everything in this repository) is under the
-[PolyForm Noncommercial License 1.0.0](LICENSE).
+Open Download Accelerator's own code (everything in this repository) is
+Copyright (C) 2026-2027 [Big M Lab](https://bigmlab.com) and under the
+[GNU General Public License, version 3](LICENSE).
 
 The installer can also include three separate programs. Open Download Accelerator starts
 them as separate processes and talks to them only through their command
 line; they are not linked into Open Download Accelerator and are not covered by Open Download Accelerator's
 license. **Each keeps its own license, printed below or linked**, and
-whoever receives them from us receives these rights too, including
-commercial use where their license allows it.
+whoever receives them from us receives these rights too.
 
 | Program | What Open Download Accelerator uses it for | License |
 |---|---|---|

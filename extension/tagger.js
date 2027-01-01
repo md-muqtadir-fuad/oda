@@ -1,3 +1,4 @@
+// Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 // Open Download Accelerator video tagger: a small "ODA" button that pops up on videos.
 // Runs in every page and frame.
 //

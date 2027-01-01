@@ -1,3 +1,4 @@
+/* Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Open Download Accelerator on Linux - TLS 1.2 / 1.3 with Mbed TLS. Certificates are
  * checked against the list the system keeps (the "ca-certificates" package).

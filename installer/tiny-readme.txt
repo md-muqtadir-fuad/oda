@@ -14,3 +14,6 @@ Nothing to install: unzip the folder anywhere and start oda-gui.exe
   and the download list are in %APPDATA%\Open Download Accelerator.
 
 https://bigmlab.com/oda
+Copyright (C) 2026-2027 Big M Lab. Free software under the GNU General Public
+License, version 3, without any warranty: see LICENSE.txt.
+Source code: https://github.com/md-muqtadir-fuad/oda

@@ -1,3 +1,4 @@
+# Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 """HLS (hls.c / http_get_body) adversarial tests.   python -I t_hls.py [name-substring ...]"""
 import os
 import subprocess

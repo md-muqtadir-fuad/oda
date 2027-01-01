@@ -1,3 +1,4 @@
+// Copyright (C) 2026-2027 Big M Lab. SPDX-License-Identifier: GPL-3.0-only
 // Real-browser test of the video button (extension/tagger.js).
 //
 //   node tests/tagger_e2e.mjs <browser.exe> <extension dir> <server base URL> <screenshot.png>
