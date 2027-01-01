@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1 (2027-01-02)
+
+### Changed
+- New addresses: the project is at <https://github.com/md-muqtadir-fuad/oda>, the website at <https://bigmlab.com/oda>.
+  The update check, the setup and the README files in the downloads use them. Version 1.5.0 finds this update by
+  itself.
+
+### Fixed
+- HLS streams with the same file name that were started at the same moment could choose the same name; one of them
+  then stopped with an error.
+
 ## 1.5.0 (2027-01-02)
 
 ### New name

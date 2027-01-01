@@ -186,7 +186,7 @@ def main():
         p = U.start_gui(EXE, DATA, env_extra=env)
         procs.append(p)
         m = U.find_main()
-        time.sleep(0.8)
+        time.sleep(2)            # until everything is drawn, also on a busy computer
         return p, m
 
     def stop(p, m):

@@ -293,13 +293,19 @@ HANDLE CreateFileW(const wchar_t *path, DWORD access, DWORD share, void *sa, DWO
     int fl = (writes ? access & GENERIC_READ ? O_RDWR : O_WRONLY : O_RDONLY) | O_CLOEXEC;
     if (how != OPEN_EXISTING) fl |= O_CREAT;
     int fd, e = 0;
+    struct stat st, now;
+again:
     do fd = open(p, fl, 0666); while (fd < 0 && errno == EINTR);
-    struct stat st;
     if (fd < 0) e = errno;
     else if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) e = EISDIR;
     /* (a file system without locks: nothing to be done, go on without) */
     else if (writes && !(share & FILE_SHARE_WRITE) && flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK)
         e = ERROR_SHARING_VIOLATION;
+    /* a lock file: its owner deleted it after we had opened it - that one protects nothing any more */
+    else if (flags & FILE_FLAG_DELETE_ON_CLOSE && (stat(p, &now) != 0 || now.st_ino != st.st_ino || now.st_dev != st.st_dev)) {
+        close(fd);
+        goto again;
+    }
     /* emptied only once it is ours */
     else if (how == CREATE_ALWAYS && ftruncate(fd, 0) != 0) e = errno;
     if (e) {

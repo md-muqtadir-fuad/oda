@@ -1479,13 +1479,13 @@ char *work_outside(const char *path)
 
 char *work_stem(const char *name)
 {
-    static const char *const END[] = { ".ulhls", ".ulpart", ".ulstate.tmp", ".ulstate" };
+    static const char *const END[] = { ".ulhls", ".ullock", ".ulpart", ".ulstate.tmp", ".ulstate" };
     static const char *const TRACK[] = { ".f-video", ".f-audio", ".video", ".audio" };
     char *s = xstrdup(name);
     size_t n = strlen(s);
-    int ext = 1;                                       /* a segment folder's name has no extension */
+    int ext = 1;                                       /* a stream's name has no extension yet */
     for (size_t i = 0; i < sizeof END / sizeof *END; i++)
-        if (n > strlen(END[i]) && str_iends(s, END[i])) { s[n - strlen(END[i])] = 0; ext = i != 0; break; }
+        if (n > strlen(END[i]) && str_iends(s, END[i])) { s[n - strlen(END[i])] = 0; ext = i > 1; break; }
     if (ext) s[path_ext(s) - s] = 0;
     n = strlen(s);
     for (size_t i = 0; i < sizeof TRACK / sizeof *TRACK; i++)

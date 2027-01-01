@@ -361,6 +361,9 @@ def unfinished_data_is_out_of_sight():
         check(seen == [oskit.WORK_DIR], "visible while downloading: %s" % seen)
         w = os.path.join(d, oskit.WORK_DIR)
         check(not oskit.WIN or os.stat(w).st_file_attributes & 2, "the folder is not hidden")
+        for n in os.listdir(w):
+            if n.endswith(".ullock"):                        # a killed program leaves it behind on Linux
+                os.remove(os.path.join(w, n))
         return w, sorted(os.listdir(w))
 
     for old in (False, True):
@@ -464,7 +467,7 @@ def clean_up_what_was_left_behind():
             time.sleep(0.2)
         finished = ["keep.txt", "film.mp4", os.path.join("Video", "film.f-video.mp4")]
         gone = [os.path.join(oskit.WORK_DIR, n) for n in ("gone.mp4.ulpart", "gone.mp4.ulstate", "clip.f-video.mp4",
-                "show 1.5.ulhls/000001.seg", "show 1.5.ulhls/stream.txt")]
+                "show 1.5.ulhls/000001.seg", "show 1.5.ulhls/stream.txt", "show 1.5.ullock")]
         gone += ["old.zip.ulpart", "old.zip.ulstate", "older.ulhls/000000.seg", os.path.join("Video", oskit.WORK_DIR, "x.ts")]
         for n in finished + gone:
             f = os.path.join(d, n)
@@ -763,6 +766,26 @@ def hls_same_name_at_the_same_time():
     same(os.path.join(d, "dup.ts"), expected, "first download")
     same(os.path.join(d, "dup (1).ts"), expected, "second download")
     check(not [f for f in os.listdir(d) if f == oskit.WORK_DIR or f.endswith((".ulhls", ".ulpart"))], "leftovers: %s" % os.listdir(d))
+
+
+@test
+def hls_same_name_started_together():
+    """Eight streams with one name started at the same moment ("start all"): the name is taken
+    before anything else is loaded, so each gets its own; none stops with an error."""
+    with open(os.path.join(FIX, "tseg.ts"), "wb") as f:
+        f.write(b"G" * 188 * 400)
+    with open(os.path.join(FIX, "tmedia.m3u8"), "w") as f:
+        f.write("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ntseg.ts\n#EXTINF:4,\ntseg.ts?kbps=100\n#EXT-X-ENDLIST\n")
+    with open(os.path.join(FIX, "together.m3u8"), "w") as f:
+        f.write("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\ntmedia.m3u8\n")
+    d = outdir("hlstogether")
+    ps = [subprocess.Popen([EXE, "-d", d, BASE + "/r/together.m3u8?n=%d" % i], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, env=ENV) for i in range(8)]
+    outs = [p.communicate(timeout=120)[0].decode("utf-8", "replace") for p in ps]
+    bad = [o for p, o in zip(ps, outs) if p.returncode != 0]
+    check(not bad, "%d of 8 failed:\n%s" % (len(bad), bad[0] if bad else ""))
+    check(sorted(os.listdir(d)) == sorted(["together.ts"] + ["together (%d).ts" % i for i in range(1, 8)]), os.listdir(d))
+    check(all(os.path.getsize(os.path.join(d, n)) == 188 * 800 for n in os.listdir(d)), "a file is not complete")
 
 
 @test

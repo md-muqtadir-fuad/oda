@@ -277,14 +277,23 @@ def get_clipboard():
         user32.CloseClipboard()
 
 
+_list_seen = {}
+
+
 def read_list(datadir):
     """Parse downloads.txt into a list of dicts."""
     path = os.path.join(datadir, "downloads.txt")
     text = ""
     for attempt in range(20):                    # the program may be replacing it at this very moment
         try:
+            st = os.stat(path)                   # only opened after a change: while it is open, the program cannot replace it
+            version = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if _list_seen.get(path, (None,))[0] == version:
+                text = _list_seen[path][1]
+                break
             with open(path, encoding="utf-8") as f:
                 text = f.read()
+            _list_seen[path] = (version, text)
             break
         except FileNotFoundError:
             return []

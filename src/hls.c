@@ -464,6 +464,34 @@ static int hls_cache_busy(const char *base)
     return 0;
 }
 
+/* The name of a stream that is being saved: "<name>.ullock" in the hidden
+   folder, held from choosing the name to the end. The segment folder alone is
+   locked too late: by then the playlist of the chosen quality was fetched, and
+   two streams started together had both taken the same free name. */
+static HANDLE name_lock(const char *base)
+{
+    char *o = work_outside(base), *d = path_dirname(o), *wd = path_join(d, WORK_DIR);
+    char *p = xasprintf("%s" UL_SEP "%s.ullock", wd, path_basename(o));
+    wchar_t *w = wpath(p);
+    HANDLE h = INVALID_HANDLE_VALUE;
+    DWORD e = 0;
+    for (int k = 0; k < 5; k++) {          /* another download that ends may take the empty folder away */
+        work_make(p);
+        h = CreateFileW(w, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        e = GetLastError();
+        if (h != INVALID_HANDLE_VALUE || e != ERROR_PATH_NOT_FOUND) break;
+    }
+    free(w); free(p); free(wd); free(d); free(o);
+    SetLastError(e);
+    return h;
+}
+
+static void name_unlock(HANDLE h, const char *base)
+{
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    work_tidy(base);
+}
+
 static void hls_ctx_free(hls_ctx *c)
 {
     if (c->dirlock && c->dirlock != INVALID_HANDLE_VALUE) CloseHandle(c->dirlock);
@@ -980,19 +1008,24 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
     }
 
     char *base;
+    HANDLE name;                  /* (without it, e.g. no permission, the download itself says what is wrong) */
     if (hint) {
         base = path_strip_ext(hint);
+        name = name_lock(base);
     } else {
         base = default_base(cfg, url);
         /* A free name: never one another download is saving into right now
-           (its segment folder is locked), and never an earlier finished
+           (the name or its segment folder is locked), and never an earlier finished
            file - "name (N)" instead. A paused "name (N)" has no file yet
            and an unlocked folder, so it is picked up again and resumes. */
         char *b = xstrdup(base);
         for (int i = 1; i < 100000; i++) {
-            int busy = hls_cache_busy(b);
+            name = name_lock(b);
+            int busy = (name == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) || hls_cache_busy(b);
             int used = !cfg->overwrite && !hls_cache_exists(b) && hls_name_used(b);
             if (!busy && !used) break;
+            if (name != INVALID_HANDLE_VALUE) CloseHandle(name);
+            name = INVALID_HANDLE_VALUE;
             free(b);
             b = xasprintf("%s (%d)", base, i);
         }
@@ -1035,7 +1068,7 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
     }
     free(text);
     free(final);
-    if (!media_url) { free(base); return 1; }
+    if (!media_url) { name_unlock(name, base); free(base); return 1; }
 
     char *ffmpeg = find_tool("ffmpeg.exe");
     int rc;
@@ -1087,7 +1120,7 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
     free(media_url);
     free(audio_url);
     free(media_text);
-    work_tidy(base);
+    name_unlock(name, base);
     free(base);
     return rc;
 }

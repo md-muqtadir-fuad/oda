@@ -17,7 +17,7 @@
   <a href="#install-on-linux-raspberry-pi-and-nas"><b>Linux, Raspberry Pi, NAS</b></a> ·
   <a href="#browser-extension-for-chrome-edge-and-brave"><b>Browser extension</b></a> ·
   <a href="#questions-and-answers"><b>Questions</b></a> ·
-  <a href="https://md-muqtadir-fuad.github.io/oda/"><b>Website</b></a>
+  <a href="https://bigmlab.com/oda"><b>Website</b></a>
 </p>
 
 ---
@@ -38,11 +38,11 @@
 
 ## Install on Windows
 
-Download **[Open-Download-Accelerator-Setup-1.5.0.exe](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.0/Open-Download-Accelerator-Setup-1.5.0.exe)**
+Download **[Open-Download-Accelerator-Setup-1.5.1.exe](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/Open-Download-Accelerator-Setup-1.5.1.exe)**
 (54 MB) and run it. Older versions are on the [Releases](https://github.com/md-muqtadir-fuad/oda/releases) page.
 It installs for your account only and can include yt-dlp, FFmpeg and Deno.
 
-**Portable version:** [Open-Download-Accelerator-Tiny-1.5.0.zip](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.0/Open-Download-Accelerator-Tiny-1.5.0.zip)
+**Portable version:** [Open-Download-Accelerator-Tiny-1.5.1.zip](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/Open-Download-Accelerator-Tiny-1.5.1.zip)
 is under 0.5 MB (1 MB unpacked): unpack it anywhere, also on a USB stick, and start `oda-gui.exe`. It has the window,
 the command line and the browser extension. Only video sites need yt-dlp; `oda --get-ytdlp` adds it.
 
@@ -53,8 +53,8 @@ Windows may say *"Windows protected your PC"* for a new program: choose
 
 The command line version is one file of about 0.5 MB that needs nothing else, so it also runs on small devices:
 a Raspberry Pi, a NAS, a router. Get the archive for the processor:
-**[oda-1.5.0-linux-x86_64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.0/oda-1.5.0-linux-x86_64.tar.gz)** for PCs, or
-**[oda-1.5.0-linux-arm64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.0/oda-1.5.0-linux-arm64.tar.gz)**
+**[oda-1.5.1-linux-x86_64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/oda-1.5.1-linux-x86_64.tar.gz)** for PCs, or
+**[oda-1.5.1-linux-arm64.tar.gz](https://github.com/md-muqtadir-fuad/oda/releases/download/v1.5.1/oda-1.5.1-linux-arm64.tar.gz)**
 for 64-bit ARM devices (`uname -m` says `aarch64`). Then:
 
 ```

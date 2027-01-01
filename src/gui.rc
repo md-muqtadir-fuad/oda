@@ -16,8 +16,8 @@ IDI_TRAY_DARK ICON "tray-dark.ico"
 1 24 "gui.manifest"
 
 1 VERSIONINFO
-FILEVERSION     1,5,0,0
-PRODUCTVERSION  1,5,0,0
+FILEVERSION     1,5,1,0
+PRODUCTVERSION  1,5,1,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L
@@ -30,11 +30,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Open Download Accelerator"
             VALUE "FileDescription",  "Open Download Accelerator"
-            VALUE "FileVersion",      "1.5.0"
+            VALUE "FileVersion",      "1.5.1"
             VALUE "InternalName",     "oda-gui"
             VALUE "OriginalFilename", "oda-gui.exe"
             VALUE "ProductName",      "Open Download Accelerator"
-            VALUE "ProductVersion",   "1.5.0"
+            VALUE "ProductVersion",   "1.5.1"
         END
     END
     BLOCK "VarFileInfo"

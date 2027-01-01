@@ -40,5 +40,5 @@ folder, .oda-temp, next to the files; "oda --clean" deletes what is no longer ne
 
 There is no window on Linux yet; that is for Windows.
 
-https://md-muqtadir-fuad.github.io/oda/
+https://bigmlab.com/oda
 Free for non-commercial use, see LICENSE.txt. Included libraries: THIRD-PARTY.txt.

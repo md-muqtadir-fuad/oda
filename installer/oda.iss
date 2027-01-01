@@ -5,7 +5,7 @@
 ; (no administrator rights), with yt-dlp, FFmpeg and Deno as optional parts.
 
 #define AppName      "Open Download Accelerator"
-#define AppVersion   "1.5.0"
+#define AppVersion   "1.5.1"
 #define AppPublisher "Md. Muqtadir Fuad"
 #define AppURL       "https://github.com/md-muqtadir-fuad/oda"
 
