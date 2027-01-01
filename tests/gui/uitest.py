@@ -277,20 +277,29 @@ def get_clipboard():
 def read_list(datadir):
     """Parse downloads.txt into a list of dicts."""
     path = os.path.join(datadir, "downloads.txt")
-    if not os.path.exists(path):
-        return []
+    text = ""
+    for attempt in range(20):                    # the program may be replacing it at this very moment
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            break
+        except FileNotFoundError:
+            return []
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
     recs, cur = [], None
-    with open(path, encoding="utf-8") as f:
-        for line in f.read().splitlines():
-            if line == "[download]":
-                cur = {}
-            elif line == "end":
-                if cur is not None:
-                    recs.append(cur)
-                cur = None
-            elif cur is not None and "=" in line:
-                k, v = line.split("=", 1)
-                cur[k] = v
+    for line in text.splitlines():
+        if line == "[download]":
+            cur = {}
+        elif line == "end":
+            if cur is not None:
+                recs.append(cur)
+            cur = None
+        elif cur is not None and "=" in line:
+            k, v = line.split("=", 1)
+            cur[k] = v
     return recs
 
 

@@ -5,7 +5,7 @@
 ; (no administrator rights), with yt-dlp, FFmpeg and Deno as optional parts.
 
 #define AppName      "Open Download Manager"
-#define AppVersion   "1.3.0"
+#define AppVersion   "1.4.0"
 #define AppPublisher "Md. Muqtadir Fuad"
 #define AppURL       "https://github.com/md-muqtadir-fuad/odm"
 

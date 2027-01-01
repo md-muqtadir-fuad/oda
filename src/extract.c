@@ -463,7 +463,15 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
         {
             char *clean;
             if (cfg->out_name && n == 1) {
-                clean = sanitize_filename(path_basename(cfg->out_name));
+                /* "-o clip": the name needs the video's extension; ffmpeg picks the format of a
+                   merged file by it, so there it must be one ffmpeg knows */
+                static const char *const known[] = { ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts" };
+                const char *given = path_basename(cfg->out_name), *e = path_ext(given);
+                int fits = it->nurls == 1 && *e && e[1];
+                for (size_t k = 0; k < sizeof known / sizeof *known; k++) fits |= _stricmp(e, known[k]) == 0;
+                char *nm = fits ? xstrdup(given) : xasprintf("%s.%s", given, it->ext);
+                clean = sanitize_filename(nm);
+                free(nm);
             } else {
                 char *nm = xasprintf("%s.%s", it->title, it->ext);
                 clean = sanitize_filename(nm);

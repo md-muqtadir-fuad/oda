@@ -600,7 +600,8 @@ def update_check_against_github():
         return p.returncode, p.stdout.decode("utf-8", "replace")
     rc, out = check_update("/release/9.9.9")
     check(rc == 0 and "9.9.9 is available" in out and ("setup: " + BASE + "/r/three.bin") in out, "newer: %d\n%s" % (rc, out))
-    rc, out = check_update("/release/1.3.0")
+    own = subprocess.check_output([EXE, "--version"], env=ENV).decode().split()[-1]
+    rc, out = check_update("/release/" + own)
     check(rc == 0 and "latest version" in out, "same: %d\n%s" % (rc, out))
     rc, out = check_update("/release/1.2.9")
     check(rc == 0 and "latest version" in out, "older: %d\n%s" % (rc, out))

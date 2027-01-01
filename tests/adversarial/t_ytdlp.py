@@ -123,6 +123,35 @@ def t_quality_args():
     report("quality reaches yt-dlp (-q 720, -q audio)", bool(ok), "formats=%s" % seen)
 
 
+def t_output_name_without_extension():
+    """-o clip gets the video's extension; two streams are merged into a name ffmpeg can tell the format of"""
+    d, exe = setup("outname")
+    srv = os.path.join(d, "srv")
+    for i, n in enumerate(("v.bin", "a.bin")):
+        make_file_fast(os.path.join(srv, n), 3000, i)
+    S = Server(srv)
+    try:
+        out = os.path.join(d, "out")
+        one = ulvid([S.url("/f/v.bin")], ext="mp4", title="T", vid="1")
+        for given in ("one", "two.webm", "three.bin"):
+            run(["--ytdlp", "-d", out, "-o", given, "https://example.com/watch"], os.path.join(d, "cwd"), 60,
+                env=env_with_fake(d, one), exe=exe)
+        files = sorted(os.listdir(out))
+        report("-o without an extension: the video's is added", files == ["one.mp4", "three.bin", "two.webm"], files)
+
+        two = ulvid([S.url("/f/v.bin"), S.url("/f/a.bin")], ext="mp4", vext="mp4", aext="m4a", title="T", vid="1")
+        env = env_with_fake(d, two)
+        shutil.copy(FAKE, os.path.join(d, "tools", "ffmpeg.exe"))
+        merged = []
+        for given in ("clip", "clip.v2", "clip.MKV"):
+            run(["--ytdlp", "-d", out, "-o", given, "https://example.com/watch"], os.path.join(d, "cwd"), 60, env=env, exe=exe)
+            log = open(os.path.join(d, "ytlog.txt"), encoding="utf-8").read().splitlines()     # ffmpeg ran last
+            merged.append(log[-1].replace("/", "\\").rsplit("\\", 1)[-1])
+        report("-o for a merged video: an extension ffmpeg knows", merged == ["clip.mp4", "clip.v2.mp4", "clip.MKV"], merged)
+    finally:
+        S.stop()
+
+
 def t_formats_heights():
     """the native host's "formats" answer: the heights yt-dlp lists, highest first, once each (#9)"""
     import json

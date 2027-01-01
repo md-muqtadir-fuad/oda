@@ -26,19 +26,21 @@ stream copy needs, under the LGPL; the full builds are over 200 MB.
    check it: `python -I tests\ffmpeg_e2e.py installer\bin\ffmpeg.exe`.
 3. Run `installer\build-installer.bat`. It builds Open Download Manager, copies the
    helper programs it finds into `installer\bin\` (a missing one is simply
-   left out of the setup) and compiles `odm.iss`.
+   left out of the setup) and compiles `odm.iss`. Then `python installer\build-tiny.py` packs the tiny
+   edition (the programs and the extension, no helper programs) from the same build; it stops if the zip
+   would reach 1 MB.
 4. Try the setup on a clean account: install, download a file and a
    video, uninstall.
 5. Publish a GitHub release named `v<version>` with the setup attached as
    `Open-Download-Manager-Setup-<version>.exe` - installed copies find it there and offer
    the update (see below). Version 1.3.0 (U-loader) sees the release too, but
    opens its page instead of installing it: it only trusts files at the
-   repository's old address. Also attach the FFmpeg source tarball named in
+   repository's old address. Attach `Open-Download-Manager-Tiny-<version>.zip` too. Also attach the FFmpeg source tarball named in
    `build-ffmpeg.sh` (and its `.asc`) and link it in the release notes, as
    [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) promises (LGPL;
    FFmpeg asks for the source next to the binary).
 6. Point the download links at the new setup: the button and version line in
-   `docs/index.html` (and its `downloadUrl`), and the Install section of
+   `docs/index.html` (and its `downloadUrl`; also the tiny edition's link), and the Install section of
    `README.md`.
 
 ## Updates

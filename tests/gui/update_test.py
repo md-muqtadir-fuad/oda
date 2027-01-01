@@ -27,6 +27,8 @@ T = os.path.join(HERE, "t3")
 DATA, OUT, APP = (os.path.join(T, d) for d in ("data", "out", "app"))
 LOG = os.path.join(T, "setup-log.txt")
 TRACE = os.path.join(T, "trace.txt")
+with open(os.path.join(PROJ, "src", "odm.h"), encoding="utf-8") as f:
+    VERSION = f.read().split('#define UL_VERSION')[1].split('"')[1]
 results = []
 
 
@@ -94,7 +96,7 @@ def main():
 
     try:
         # 1. nothing newer
-        p, main = start("/release/1.3.0")
+        p, main = start("/release/" + VERSION)
         U.command(main, "CHECKUPDATE")
         dlg = U.find_dialog(p.pid, "Open Download Manager", 20)
         ok("no newer version: says so", dlg and "latest version" in message_text(dlg), repr(dlg and message_text(dlg)))

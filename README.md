@@ -29,9 +29,13 @@
 
 ## Install
 
-Download **[U-loader-Setup-1.3.0.exe](https://github.com/md-muqtadir-fuad/odm/releases/download/v1.3.0/U-loader-Setup-1.3.0.exe)**
-(53 MB) and run it. Older versions are on the [Releases](https://github.com/md-muqtadir-fuad/odm/releases) page.
+Download **[Open-Download-Manager-Setup-1.4.0.exe](https://github.com/md-muqtadir-fuad/odm/releases/download/v1.4.0/Open-Download-Manager-Setup-1.4.0.exe)**
+(54 MB) and run it. Older versions are on the [Releases](https://github.com/md-muqtadir-fuad/odm/releases) page.
 It installs for your account only and can include yt-dlp, FFmpeg and Deno.
+
+**Little space, or no setup wanted?** [Open-Download-Manager-Tiny-1.4.0.zip](https://github.com/md-muqtadir-fuad/odm/releases/download/v1.4.0/Open-Download-Manager-Tiny-1.4.0.zip)
+is under 0.5 MB (1 MB unpacked): unpack it anywhere, also on a USB stick, and start `odm-gui.exe`. It has the window,
+the command line and the browser extension. Only video sites need yt-dlp; `odm --get-ytdlp` adds it.
 
 Windows may say *"Windows protected your PC"* for a new program: choose
 **More info → Run anyway**.

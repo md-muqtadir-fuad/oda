@@ -29,7 +29,7 @@ _Static_assert(sizeof(void *) == 8, "Open Download Manager is built for 64-bit W
 
 #define UL_NAME        "Open Download Manager"
 #define UL_PRODUCT     "OpenDownloadManager"   /* the name where spaces are not allowed (User-Agent) */
-#define UL_VERSION     "1.3.0"
+#define UL_VERSION     "1.4.0"
 #define UL_MAX_CONN    32
 #define UL_MAX_HEADERS 48
 #define UL_SEGVIEW     64          /* resolution of the progress segment map */

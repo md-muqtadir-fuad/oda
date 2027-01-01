@@ -70,7 +70,7 @@ Public License, version 2.1 or later**:
 <https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html>.
 
 **Source code.** Its complete source is the unmodified FFmpeg release
-tarball named in the script (for Open Download Manager 1.3.0:
+tarball named in the script (since version 1.3.0:
 <https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz>), configured with the
 options in the script; the installed `ffmpeg-build.txt` lists both. Every
 release that includes FFmpeg links to that tarball next to the setup

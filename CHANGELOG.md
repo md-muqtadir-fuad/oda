@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 (2027-01-01)
 
 ### New name
 - **U-loader is now called Open Download Manager.** The window is `odm-gui.exe` and the command line is
@@ -25,6 +25,9 @@
   from the internet" mark, as files from a browser do. Windows may therefore ask before it opens a
   downloaded program. The address kept with the file has no password or query in it. While the antivirus
   is busy the window says *Checking for viruses*, and the next download in the queue already starts.
+- **Tiny edition**: `Open-Download-Manager-Tiny-1.4.0.zip`, under 0.5 MB, for computers with little space or
+  without a setup: unpack and start. Everything but the helper programs for video sites; `odm --get-ytdlp`
+  adds yt-dlp when you want it.
 
 ### Changed
 - **Faster downloads** ([#17](https://github.com/md-muqtadir-fuad/odm/issues/17)): a connection that has
@@ -43,6 +46,10 @@
 - **Safer updates** ([#23](https://github.com/md-muqtadir-fuad/odm/issues/23)): Open Download Manager runs a
   downloaded setup only if its SHA-256 is the one GitHub lists for the release. Without one it opens the
   download page instead.
+
+### Fixed
+- `odm -o NAME` with a video link and a name without an extension: the video could not be put together at the
+  end. The name now gets the video's extension.
 
 ## 1.3.0 (2026-11-22)
 
