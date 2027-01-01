@@ -3,11 +3,13 @@
  *   - FAKE_YTDLP_LOG: write the raw command line, then each argv[] as parsed by the CRT, one per line
  *   - FAKE_YTDLP_OUT: file whose bytes are printed verbatim to stdout
  *   - FAKE_YTDLP_RC : exit code (default 0)
+ *   - FAKE_YTDLP_MS : how long it takes
  *   - "-U" (self-update): prints FAKE_YTDLP_UPDATE_OUT (default "yt-dlp is up to date"); when that
  *     text says "Updated", "<exe>.updated" is created and later runs print FAKE_YTDLP_OUT2 with
  *     exit code 0 instead of FAKE_YTDLP_OUT / FAKE_YTDLP_RC (an update that fixed a broken site)
- * Build: gcc -O1 -municode fake_ytdlp2.c -o yt-dlp.exe
+ * Build: gcc -O1 -municode fake_ytdlp2.c -o yt-dlp.exe   (Linux: cc -O1 fake_ytdlp2.c -o yt-dlp)
  */
+#ifdef _WIN32
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +71,50 @@ int wmain(int argc, wchar_t **argv)
         }
     }
     char rc[16];
+    if (GetEnvironmentVariableA("FAKE_YTDLP_MS", rc, sizeof rc)) Sleep((DWORD)atoi(rc));
     if (!updated && GetEnvironmentVariableA("FAKE_YTDLP_RC", rc, sizeof rc)) return atoi(rc);
     return 0;
 }
+#else
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static FILE *env_open(const char *name, const char *mode)
+{
+    const char *p = getenv(name);
+    return p ? fopen(p, mode) : NULL;
+}
+
+int main(int argc, char **argv)
+{
+    char me[4096], other[4200], b[8192];
+    ssize_t n = readlink("/proc/self/exe", me, sizeof me - 1);
+    me[n > 0 ? n : 0] = 0;
+    snprintf(other, sizeof other, "%s.ran", me);
+    FILE *f = fopen(other, "ab");
+    if (f) { fputs("ran\n", f); fclose(f); }
+    if ((f = env_open("FAKE_YTDLP_LOG", "wb")) != NULL) {
+        for (int i = 0; i < argc; i++) fprintf(f, "ARGV[%d]=%s\n", i, argv[i]);
+        fclose(f);
+    }
+    snprintf(other, sizeof other, "%s.updated", me);
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-U") != 0) continue;
+        strcpy(b, "yt-dlp is up to date (stable@2000.01.01 from yt-dlp/yt-dlp)\n");
+        if ((f = env_open("FAKE_YTDLP_UPDATE_OUT", "rb")) != NULL) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+        fputs(b, stdout);
+        if (strstr(b, "Updated") && (f = fopen(other, "wb")) != NULL) fclose(f);
+        return 0;
+    }
+    int updated = access(other, F_OK) == 0;
+    if ((f = env_open(updated ? "FAKE_YTDLP_OUT2" : "FAKE_YTDLP_OUT", "rb")) != NULL) {
+        for (size_t r; (r = fread(b, 1, sizeof b, f)) > 0;) fwrite(b, 1, r, stdout);
+        fclose(f);
+    }
+    const char *rc = getenv("FAKE_YTDLP_RC"), *ms = getenv("FAKE_YTDLP_MS");
+    if (ms) usleep((useconds_t)atoi(ms) * 1000);
+    return !updated && rc ? atoi(rc) : 0;
+}
+#endif

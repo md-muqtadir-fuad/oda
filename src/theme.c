@@ -1,7 +1,7 @@
 /*
- * Open Download Manager window - dark and light theme (#20). See theme.h.
+ * Open Download Accelerator window - dark and light theme (#20). See theme.h.
  */
-#include "odm.h"
+#include "oda.h"
 #include "theme.h"
 #include <uxtheme.h>
 
@@ -333,7 +333,7 @@ LRESULT theme_toolbar_draw(NMTBCUSTOMDRAW *cd)
 /* ------------------------------------------------------------------ */
 /* dialogs                                                             */
 /* ------------------------------------------------------------------ */
-#define DIM_PROP L"OpenDownloadManagerDim"
+#define DIM_PROP L"OpenDownloadAcceleratorDim"
 #define DLG_SUB  7
 
 void theme_dim(HWND label) { SetPropW(label, DIM_PROP, (HANDLE)1); }

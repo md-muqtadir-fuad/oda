@@ -1,42 +1,30 @@
 /*
- * Open Download Manager parser fuzz / invariant harness.
+ * Open Download Accelerator parser fuzz / invariant harness.
  * Includes every source file into one translation unit so static parsers
  * (disposition_filename, hls_attr, parse_media, parse_master, json_string,
  * parse_headers_json, load_state) can be called directly.
  *
- * Every input string is placed so that its terminating NUL is the last
- * byte of a committed page followed by a PAGE_NOACCESS guard page: any
- * read past the end of the input crashes immediately (poor man's ASan).
+ * Windows: every input string is placed so that its terminating NUL is the last byte of
+ * a committed page followed by a PAGE_NOACCESS guard page: any read past the end of
+ * the input crashes immediately. Linux: an exact block, watched by AddressSanitizer.
  *
- * Build v1 (from this folder):
- *   gcc -O1 -g -std=gnu11 -fsanitize=undefined -fsanitize-undefined-trap-on-error \
- *       -DSRC=../../review-v1/src fuzz.c -o fuzz.exe -static -lwinhttp -lbcrypt -lshell32 -lole32
- * Build v2: gcc -O1 -g -std=gnu11 -DV2 -fsanitize=undefined -fsanitize-undefined-trap-on-error fuzz.c
- *       ../../review-v2/src/ftp.c ../../review-v2/src/torrent.c -o fuzz2.exe -static -lwinhttp -lbcrypt
- *       -lws2_32 -lshell32 -lole32 -loleaut32 -luuid -ladvapi32
- * Run:  fuzz.exe [iterations] [seed]      (prints violations, exit 0 = no crash)
+ * Build and run both this and fuzz_net.c:  python tests/adversarial/fuzz.py
+ * Run:  fuzz [iterations] [seed]      (prints violations; exit 0 = none)
  */
-#ifdef V2
-/* v2 snapshot: ftp.c and torrent.c are linked as separate objects */
-#include "../../review-v2/src/util.c"
-#include "../../review-v2/src/http.c"
-#include "../../review-v2/src/engine.c"
-#include "../../review-v2/src/hls.c"
-#include "../../review-v2/src/extract.c"
-#include "../../review-v2/src/task.c"
-#include "../../review-v2/src/host.c"
-#else
-#define main odm_main
-#include "../../review-v1/src/util.c"
-#include "../../review-v1/src/http.c"
-#include "../../review-v1/src/engine.c"
-#include "../../review-v1/src/hls.c"
-#include "../../review-v1/src/extract.c"
-#include "../../review-v1/src/main.c"
-#undef main
+#include "../../src/util.c"
+#include "../../src/http.c"
+#include "../../src/engine.c"
+#include "../../src/hls.c"
+#include "../../src/extract.c"
+#include "../../src/task.c"
+#include "../../src/host.c"
+#ifndef _WIN32
+#include "../../src/posix/os.c"
 #endif
 #include <assert.h>
+#ifdef _WIN32
 #include <shellapi.h>   /* CommandLineToArgvW: without it the pointer is truncated to int */
+#endif
 
 /* ------------------------------------------------------------------ */
 static uint64_t rs = 88172645463325252ULL;
@@ -52,6 +40,7 @@ static int g_maxper = 12;   /* print at most this many violations per context */
     if (strcmp(g_ctx, g_lastctx)) { strcpy(g_lastctx, g_ctx); g_ctxcount = 0; } \
     if (g_ctxcount++ < g_maxper) { printf("[%s] ", g_ctx); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+#ifdef _WIN32
 /* crash catcher: an access violation inside GUARDED() is reported and
    execution resumes after it (uses __builtin_longjmp, no unwinding) */
 static void *g_jb[5];
@@ -105,6 +94,31 @@ static gbuf gdup(const char *s, size_t n)
     return g;
 }
 static void gfree(gbuf g) { VirtualFree(g.base, 0, MEM_RELEASE); }
+#else
+static long crashes = 0;                        /* the sanitizer stops the program at the first one */
+#define GUARDED(desc, stmt) do { stmt; } while (0)
+typedef struct { char *s; } gbuf;
+static gbuf gdup(const char *s, size_t n)
+{
+    gbuf g = { malloc(n + 1) };
+    memcpy(g.s, s, n);
+    g.s[n] = 0;
+    return g;
+}
+static void gfree(gbuf g) { free(g.s); }
+#endif
+
+/* a file name of our own in the temporary folder. free() it */
+static char *temp_name(const char *ext)
+{
+#ifdef _WIN32
+    char tmp[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmp);
+    return xasprintf("%sodafuzz_%lu%s", tmp, (unsigned long)GetCurrentProcessId(), ext);
+#else
+    return xasprintf("/tmp/odafuzz_%ld%s", (long)getpid(), ext);
+#endif
+}
 
 static void gen(sbuf *b, const char **toks, int ntok, int maxparts)
 {
@@ -120,6 +134,10 @@ static void gen(sbuf *b, const char **toks, int ntok, int maxparts)
 /* ------------------------------------------------------------------ */
 static int is_device_name(const char *u8name)
 {
+#ifndef _WIN32
+    (void)u8name;
+    return 0;
+#else
     wchar_t *w = u8_to_w(u8name);
     size_t n = wcslen(w);
     wchar_t *in = malloc((n + 16) * sizeof(wchar_t));
@@ -129,6 +147,7 @@ static int is_device_name(const char *u8name)
     free(in);
     free(w);
     return r && r < 2048 && wcsncmp(out, L"\\\\.\\", 4) == 0;
+#endif
 }
 
 static void check_clean_name(const char *in, const char *s)
@@ -139,7 +158,7 @@ static void check_clean_name(const char *in, const char *s)
     size_t n = strlen(s);
     if (s[n - 1] == ' ' || s[n - 1] == '.') VIOL("sanitized name ends with space/dot: \"%s\"", s);
     if (n > 200) VIOL("sanitized name too long (%zu)", n);
-    if (!strcmp(s, ".") || !strcmp(s, "..")) VIOL("dot name \"%s\"", s);
+    if (*s == '.') VIOL("name starts with a dot (on Linux that can be a start-up file): \"%s\"", s);
     if (utf8_valid((const unsigned char *)in, strlen(in)) && !utf8_valid((const unsigned char *)s, n))
         VIOL("sanitize produced invalid UTF-8 from valid input: \"%s\"", s);
     const char *suf[] = { "", ".ulpart", ".ulstate", ".ulstate.tmp", ".mp4", ".ulhls" };
@@ -258,8 +277,8 @@ static void fuzz_disposition(int it)
         if (n) {
             char *s = sanitize_filename(n);
             check_clean_name(n, s);
-            char *p = path_join("C:\\out", s);
-            if (strncmp(p, "C:\\out\\", 7) || strchr(p + 7, '\\') || strchr(p + 7, '/')) VIOL("escapes out dir: %s", p);
+            char *p = path_join("C:" UL_SEP "out", s);
+            if (strncmp(p, "C:" UL_SEP "out" UL_SEP, 7) || strchr(p + 7, '\\') || strchr(p + 7, '/')) VIOL("escapes out dir: %s", p);
             free(p); free(s); free(n);
         }
         gfree(g); sb_free(&b);
@@ -365,8 +384,7 @@ static void fuzz_json(int it)
 static void fuzz_state(int it)
 {
     snprintf(g_ctx, sizeof g_ctx, "load_state");
-    char tmp[MAX_PATH]; GetTempPathA(MAX_PATH, tmp);
-    char *path = xasprintf("%sulfuzz_%lu.ulstate", tmp, (unsigned long)GetCurrentProcessId());
+    char *path = temp_name(".ulstate");
     for (int i = 0; i < it; i++) {
         sbuf b = { 0 };
         if (rr(3)) sb_puts(&b, "ULSTATE 1\n");
@@ -387,15 +405,16 @@ static void fuzz_state(int it)
                             (long long)c->segs[j].pos, (long long)c->segs[j].end, (long long)c->segs[k].pos, (long long)c->segs[k].end);
                     }
             }
-            if (c->nsegs == 0 && !strstr(b.s, "seg ")) {
-                static int once2; if (!once2++) VIOL("state with NO seg lines accepted as 'everything downloaded' (file: %.60s...)", b.s);
-            }
+            /* no parts left = everything is there; that must be a whole file, as save_state writes it */
+            const char *tl = strstr(b.s, "\ntotal "), *e = strstr(b.s, "\nend");
+            if (c->nsegs == 0 && (!tl || !e || tl > e))
+                VIOL("damaged state accepted as 'everything downloaded' (file: %.60s...)", b.s);
         }
         DeleteCriticalSection(&c->lock);
         free(c->etag); free(c);
         sb_free(&b);
     }
-    DeleteFileA(path);
+    file_delete(path);
     free(path);
 }
 
@@ -411,6 +430,7 @@ static void fuzz_cmdline(int it)
         cmd_append_arg(&c, "C:\\x\\prog.exe");
         cmd_append_arg(&c, arg);
         cmd_append_arg(&c, "END");
+#ifdef _WIN32
         wchar_t *w = u8_to_w(c.s);
         int argc = 0;
         wchar_t **av = CommandLineToArgvW(w, &argc);
@@ -426,13 +446,20 @@ static void fuzz_cmdline(int it)
         if (bad)
             VIOL("quoting mismatch for arg [%s] -> cmdline [%s] (argc=%d)", arg, c.s, argc);
         LocalFree(av); free(w); free(want);
+#else
+        int argc = 0;
+        char **av = split_args(c.s);
+        while (av[argc]) argc++;
+        if (argc != 3 || strcmp(av[1], arg) || strcmp(av[2], "END"))
+            VIOL("quoting mismatch for arg [%s] -> cmdline [%s] (argc=%d)", arg, c.s, argc);
+        free(av);
+#endif
         sb_free(&c); sb_free(&a);
     }
 }
 
-#ifdef V2
 /* ------------------------------------------------------------------ */
-/* v2-only targets: JSON reader, native-host cookie writer, job files,  */
+/* JSON reader, native-host cookie writer, job files,                  */
 /* cookie jar scoping                                                   */
 /* ------------------------------------------------------------------ */
 static const char *msg_toks[] = { "{", "}", "[", "]", "\"", "\\", "\\u", "\\uD800", "\\u0000", ":", ",", " ",
@@ -484,7 +511,7 @@ static void fuzz_job(int it)
 {
     snprintf(g_ctx, sizeof g_ctx, "job_write/job_load");
     static const char *fld[] = { "a", "=", "\n", "\r", "url=http://evil/", "dir=C:\\x", "\x01", " ", "cookies=",
-        "\xE0\xA6\xAC", "name=..\\..\\x", "%", "\t", "ODM-JOB 1" };
+        "\xE0\xA6\xAC", "name=..\\..\\x", "%", "\t", "ODA-JOB 1" };
     for (int i = 0; i < it; i++) {
         char *v[6];
         for (int k = 0; k < 6; k++) {
@@ -513,16 +540,15 @@ static void fuzz_job(int it)
 
 static void cookie_case(const char *jar_line, const char *url, int expect)
 {
-    char tmp[MAX_PATH]; GetTempPathA(MAX_PATH, tmp);
-    char *path = xasprintf("%sulck_%lu.txt", tmp, (unsigned long)GetCurrentProcessId());
+    char *path = temp_name(".txt");
     FILE *f = fopen(path, "wb"); fprintf(f, "%s\nzzz\tTRUE\t/\tFALSE\t0\tdummy\t1\n", jar_line); fclose(f);
     ul_config cfg; cfg_defaults(&cfg);
     cookies_load(&cfg, path);
-    char *h = cookie_header_for(&cfg, url);
+    char *h = cookie_header_for(&cfg, url, 1);
     int got = h && strstr(h, "SECRET") != NULL;
     printf("  %-4s cookie [%s] -> %s : %s\n", got == expect ? "ok" : "BAD", jar_line, url, got ? "SENT" : "not sent");
     if (got != expect) VIOL("cookie scoping: [%s] for %s %s", jar_line, url, got ? "SENT" : "not sent");
-    free(h); DeleteFileA(path); free(path);
+    free(h); file_delete(path); free(path);
     for (int i = 0; i < cfg.ncookies; i++) { free(cfg.cookies[i].domain); free(cfg.cookies[i].path); free(cfg.cookies[i].name); free(cfg.cookies[i].value); }
     free(cfg.cookies);
 }
@@ -550,20 +576,21 @@ static void cookie_table(void)
     cookie_case("127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tSECRET", "http://10.127.0.0.1/x", 0);
     cookie_case(".0.0.1\tTRUE\t/\tFALSE\t0\tsid\tSECRET", "http://127.0.0.1/x", 0);
     cookie_case(".com\tTRUE\t/\tFALSE\t0\tsid\tSECRET", "http://anything.com/x", 0);
-    cookie_case(".example.com\tTRUE\t/\tFALSE\t0\tsid\tSECRET", "http://example.com./x", 1);
+    cookie_case(".example.com\tTRUE\t/\tFALSE\t0\tsid\tSECRET", "http://example.com./x", 0);      /* another site, as in browsers */
     cookie_case("[::1]\tFALSE\t/\tFALSE\t0\tsid\tSECRET", "http://[::1]:8080/x", 1);
     /* host-only flag written by the native host for a hostOnly cookie whose domain has a dot */
     cookie_case(".example.com\tFALSE\t/\tFALSE\t0\tsid\tSECRET", "http://sub.example.com/x", 0);
 }
-#endif
 
 int main(int argc, char **argv)
 {
     int it = argc > 1 ? atoi(argv[1]) : 20000;
-    if (argc > 2) rs = (uint64_t)_strtoui64(argv[2], NULL, 10) | 1;
+    if (argc > 2) rs = (uint64_t)strtoull(argv[2], NULL, 10) | 1;
     setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef _WIN32
     AddVectoredExceptionHandler(1, veh);
     SetConsoleOutputCP(CP_UTF8);
+#endif
     printf("sanitize...\n");    fuzz_sanitize(it);
     printf("urls...\n");        fuzz_urls(it);
     printf("disposition...\n"); fuzz_disposition(it);
@@ -571,11 +598,9 @@ int main(int argc, char **argv)
     printf("json...\n");        fuzz_json(it);
     printf("state...\n");       fuzz_state(it / 4);
     printf("cmdline...\n");     fuzz_cmdline(it);
-#ifdef V2
     printf("json v2 / native-host cookies...\n"); fuzz_json_v2(it);
     printf("job files...\n");   fuzz_job(it / 4);
     printf("cookie scoping table:\n"); cookie_table();
-#endif
     printf("done, %ld violations, %ld crashes\n", violations, crashes);
-    return 0;
+    return violations != 0;
 }

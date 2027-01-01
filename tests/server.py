@@ -1,4 +1,4 @@
-"""Open Download Manager test server: one HTTP server that can misbehave on purpose.
+"""Open Download Accelerator test server: one HTTP server that can misbehave on purpose.
 
     python -I tests/server.py PORT ROOTDIR LOGFILE
 
@@ -171,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
             # announced as GitHub does, ?sha=bad: a wrong one, ?sha=none: none)
             ver = parts[1]
             sname = q.get("setup", ["three.bin"])[0]
-            setup = ("https://evil.example/Open-Download-Manager-Setup-%s.exe" % ver if q.get("evil")
+            setup = ("https://evil.example/Open-Download-Accelerator-Setup-%s.exe" % ver if q.get("evil")
                      else "http://127.0.0.1:%d/r/%s" % (PORT, sname))
             ssize = int(q.get("size", ["3000007"])[0])
             sha = q.get("sha", ["good"])[0]
@@ -179,12 +179,12 @@ class Handler(BaseHTTPRequestHandler):
             if sha == "good" and os.path.isfile(fpath(sname)):
                 with open(fpath(sname), "rb") as f:
                     extra = {"digest": "sha256:" + hashlib.sha256(f.read()).hexdigest()}
+            names = ["Open-Download-Accelerator-Setup-%s.exe" % ver] + ["oda-%s-linux-%s.tar.gz" % (ver, a) for a in ("x86_64", "arm64")]
             body = json.dumps({
                 "tag_name": "v" + ver, "html_url": "http://127.0.0.1:%d/page" % PORT,
                 "author": {"html_url": "https://github.com/someone"},
                 "assets": [{"name": "notes.txt", "browser_download_url": "http://127.0.0.1:%d/r/x" % PORT, "size": 1},
-                           {"name": "Open-Download-Manager-Setup-%s.exe" % ver, "browser_download_url": setup, "size": ssize,
-                            **extra}],
+                           *({"name": n, "browser_download_url": setup, "size": ssize, **extra} for n in names)],
             }).encode()
             return self.simple(200, body, ctype="application/json")
         if head == "release-bad":

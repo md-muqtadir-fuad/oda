@@ -1,4 +1,4 @@
-"""Helpers to drive and inspect the Open Download Manager window from Python (ctypes)."""
+"""Helpers to drive and inspect the Open Download Accelerator window from Python (ctypes)."""
 import ctypes
 import ctypes.wintypes as W
 import hashlib
@@ -9,6 +9,9 @@ import sys
 import time
 
 from PIL import Image
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from oskit import work  # noqa: E402,F401  (where unfinished data is)
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -66,16 +69,16 @@ kernel32.GlobalLock.argtypes = [W.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [W.HGLOBAL]
 
-# the user's own program (and its earlier version, U-loader): never driven by a test
-REAL_CLASSES = ("OpenDownloadManagerMainWindow", "ULoaderMainWindow")
-CLASS = os.environ.get("ODM_TEST_CLASS") or "ODMTestWindow"  # the test build's (UL_GUI_CLASS)
+# the user's own program (and its versions with an earlier name): never driven by a test
+REAL_CLASSES = ("OpenDownloadAcceleratorMainWindow", "OpenDownloadManagerMainWindow", "ULoaderMainWindow")
+CLASS = os.environ.get("ODA_TEST_CLASS") or "ODATestWindow"  # the test build's (UL_GUI_CLASS)
 if CLASS in REAL_CLASSES:
-    sys.exit("refusing to run: ODM_TEST_CLASS names the window of the user's own Open Download Manager")
+    sys.exit("refusing to run: ODA_TEST_CLASS names the window of the user's own Open Download Accelerator")
 WM_NULL, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_COMMAND, WM_COPYDATA = 0x0, 0x10, 0x100, 0x101, 0x111, 0x4A
 LVM_GETITEMCOUNT, LVM_GETSELECTEDCOUNT = 0x1004, 0x1032
 SMTO_ABORTIFHUNG = 2
 UL_COPYDATA_JOB = 0x554C4A42
-CMD = dict(ADD=40001, RESUME=40002, PAUSE=40003, PAUSEALL=40004, DELETE=40005, DELETEFILE=40006, OPEN=40007,
+CMD = dict(CLEANUP=40022, ADD=40001, RESUME=40002, PAUSE=40003, PAUSEALL=40004, DELETE=40005, DELETEFILE=40006, OPEN=40007,
            OPENFOLDER=40008, SETTINGS=40009, COPYLINK=40010, PASTE=40011, SELECTALL=40012, SHOW=40013,
            EXIT=40014, RESUMEALL=40015, LIMITER=40018, CHECKUPDATE=40019)
 IDYES, IDNO = 6, 7
@@ -114,7 +117,7 @@ def wait_for(pred, timeout, step=0.2, what="condition"):
 
 
 def real_window():
-    """The user's own Open Download Manager window: it may watch the clipboard, so a test must leave that alone."""
+    """The user's own Open Download Accelerator window: it may watch the clipboard, so a test must leave that alone."""
     return next(filter(None, (user32.FindWindowW(c, None) for c in REAL_CLASSES)), None)
 
 
@@ -163,7 +166,7 @@ def send_job(main, jobpath):
 
 def write_job(path, **kv):
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("ODM-JOB 1\n")
+        f.write("ODA-JOB 1\n")
         for k, v in kv.items():
             f.write("%s=%s\n" % (k, v))
     return path
@@ -305,7 +308,7 @@ def read_list(datadir):
 
 def start_gui(exe, datadir, *args, env_extra=None):
     env = dict(os.environ)
-    env["ODM_DATA"] = datadir
+    env["ODA_DATA"] = datadir
     if env_extra:
         env.update(env_extra)
     return subprocess.Popen([exe] + list(args), env=env)

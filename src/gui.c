@@ -1,5 +1,5 @@
 /*
- * Open Download Manager - the window.
+ * Open Download Accelerator - the window.
  *
  * Plain Win32 + common controls v6 (visual styles and Per-Monitor-V2 DPI
  * awareness come from the manifest embedded by gui.rc).
@@ -13,10 +13,10 @@
  * (a stuck engine worker could still reference the task), so no pointer
  * handed to a thread or posted in a message can dangle.
  *
- *   odm-gui.exe [--job FILE] [--tray] [LINK ...]
+ *   oda-gui.exe [--job FILE] [--tray] [LINK ...]
  */
 #define COBJMACROS
-#include "odm.h"
+#include "oda.h"
 #include <windowsx.h>
 #include <commctrl.h>
 #include <shellapi.h>
@@ -41,7 +41,7 @@
 #define WM_APP_DROP      (WM_APP + 4)   /* lParam: malloc'ed UTF-8 links     */
 #define WM_APP_SELCHANGE (WM_APP + 5)
 #define WM_APP_SHOW      (WM_APP + 7)   /* host.c: "show yourself"           */
-#define WM_APP_TESTDPI   (WM_APP + 9)   /* tests only (ODM_TEST_DPI set): act as if the DPI became wParam */
+#define WM_APP_TESTDPI   (WM_APP + 9)   /* tests only (ODA_TEST_DPI set): act as if the DPI became wParam */
 #define WM_APP_COLSIZED  (WM_APP + 10)  /* the user resized column wParam */
 #define WM_APP_UPDATE    (WM_APP + 11)  /* lParam: malloc'ed upd_job (a check finished) */
 #define WM_APP_UPDREADY  (WM_APP + 12)  /* wParam 1 = the new setup is downloaded */
@@ -58,7 +58,7 @@
 #define ID_LOG       14
 
 #define LOG_LINES    300
-#define DETAIL_CLASS L"OpenDownloadManagerDetailPane"
+#define DETAIL_CLASS L"OpenDownloadAcceleratorDetailPane"
 
 /* colors: of the theme in use (theme.h) */
 #define C_TEXT    (g_pal->text)
@@ -135,7 +135,7 @@ typedef struct {
     int   limit_on;          /* speed limiter: limit_kb for all downloads together (#2) */
     int   updates;           /* check for updates automatically (#10, #11) */
     int   theme;             /* THEME_DARK, THEME_LIGHT, THEME_SYSTEM (#20) */
-    int   browser_guide;     /* show "Add Open Download Manager to your browser" until it is done (#13) */
+    int   browser_guide;     /* show "Add Open Download Accelerator to your browser" until it is done (#13) */
     long long update_checked;   /* last automatic check, unix time */
     int   has_place, pl, pt, pr, pb, pmax;
     int   detail_h;          /* 96-dpi pixels */
@@ -219,7 +219,7 @@ static double g_status_note_until;     /* a status-bar note shows until then */
 static void open_add_dialog(const char *prefill, int topmost);
 static void apply_theme(void);
 
-/* MessageBoxW in Open Download Manager's theme */
+/* MessageBoxW in Open Download Accelerator's theme */
 static int msgbox(HWND owner, const wchar_t *text, const wchar_t *title, UINT flags)
 {
     return theme_message(owner, text, title, flags, g_font, g_dpi);
@@ -233,7 +233,7 @@ static void layout(void);
 /* ------------------------------------------------------------------ */
 /* small helpers                                                       */
 /* ------------------------------------------------------------------ */
-/* Optional trace of UI decisions: set ODM_TRACE=<file> (diagnostics). */
+/* Optional trace of UI decisions: set ODA_TRACE=<file> (diagnostics). */
 static FILE *g_trace;
 
 static void trace(const char *fmt, ...) __attribute__((format(gnu_printf, 1, 2)));
@@ -556,7 +556,7 @@ static void fmt_added(int64_t t, char *buf, size_t n)
 static const char *data_dir(void)
 {
     if (g_datadir) return g_datadir;
-    g_datadir = odm_data_dir();
+    g_datadir = oda_data_dir();
     dir_create(g_datadir);
     return g_datadir;
 }
@@ -741,7 +741,7 @@ static void settings_save(void)
     char *path, *tmp;
     FILE *f = begin_write("settings.txt", &path, &tmp);
     if (!f) return;
-    fputs("# Open Download Manager window settings\n", f);
+    fputs("# Open Download Accelerator window settings\n", f);
     put_kv(f, "dir", g_set.dir);
     fprintf(f, "connections=%d\nmax_active=%d\nspeed_limit_kb=%d\nspeed_limiter=%d\ncategories=%d\n"
                "clipboard=%d\ntray=%d\ntray_hint=%d\ndetail=%d\n",
@@ -934,7 +934,8 @@ static void redraw_item(item *it)
 static void restore_segmap(item *it)
 {
     if (!it->path) return;
-    char *st = xasprintf("%s.ulstate", it->path);
+    char *wb = work_base(it->path), *st = xasprintf("%s.ulstate", wb);
+    free(wb);
     size_t len;
     char *data = read_file(st, &len);
     free(st);
@@ -985,7 +986,7 @@ static void save_list(void)
         if (g_hwnd && !g_exiting) SetTimer(g_hwnd, TIMER_SAVE, 2000, NULL);     /* try again */
         return;
     }
-    fputs("ODM-LIST 1\n", f);
+    fputs("ODA-LIST 1\n", f);
     for (int i = 0; i < g_n; i++) {
         item *it = g_items[i];
         int st = it->state;          /* anything but done/error comes back paused */
@@ -1090,7 +1091,10 @@ static void load_list(void)
     }
     free(path);
     if (!data) return;
-    if (strncmp(data, "ODM-LIST 1", 10) != 0 && strncmp(data, OLD_LIST_MAGIC, strlen(OLD_LIST_MAGIC)) != 0) { free(data); return; }
+    static const char *const MAGIC[] = { "ODA-LIST 1", OLD_LIST_MAGICS };
+    size_t mi = 0;
+    while (mi < sizeof MAGIC / sizeof *MAGIC && strncmp(data, MAGIC[mi], strlen(MAGIC[mi])) != 0) mi++;
+    if (mi == sizeof MAGIC / sizeof *MAGIC) { free(data); return; }
     record r;
     memset(&r, 0, sizeof r);
     record_clear(&r);
@@ -1169,21 +1173,57 @@ static int shell_delete(const char *path, int recycle)
     return (r == 0 && !op.fAnyOperationsAborted) ? 0 : -1;
 }
 
-static void delete_partials(const char *path)
+/* What an unfinished download has on disk, in WORK_DIR or (version 1.4.0 and
+   older) next to the finished files: its partial file, a stream's segments,
+   picture and sound waiting for each other. Returns how many there are. */
+static int partials(const char *path, int del)
 {
-    const char *suffix[] = { ".ulpart", ".ulstate", ".ulstate.tmp" };
-    for (size_t i = 0; i < sizeof suffix / sizeof *suffix; i++) {
-        char *p = xasprintf("%s%s", path, suffix[i]);
-        file_delete(p);
-        free(p);
+    static const char *const FILES[] = { ".ulpart", ".ulstate", ".ulstate.tmp" }, *const DIRS[] = { ".ulhls", ".video.ulhls", ".audio.ulhls" };
+    static const char *const TRACK[] = { ".f-video.", ".f-audio.", ".video.", ".audio." };
+    char *out = work_outside(path), *dir = path_dirname(out), *wd = path_join(dir, WORK_DIR);
+    const char *name = path_basename(path);
+    char *stem = strcmp(out, path) != 0 ? work_stem(name) : path_strip_ext(name);
+    int found = 0, cat = category_of(name), media = cat == CAT_VIDEO || cat == CAT_MUSIC;    /* "clip.zip" has none of "clip.mp4"'s */
+    for (int w = 0; w < 2; w++) {
+        const char *d = w ? wd : dir;
+        for (size_t i = 0; i < sizeof FILES / sizeof *FILES; i++) {
+            char *n = xasprintf("%s%s", name, FILES[i]), *p = path_join(d, n);
+            if (file_exists(p)) { found++; if (del) file_delete(p); }
+            free(n);
+            free(p);
+        }
+        for (size_t i = 0; i < 2 * sizeof DIRS / sizeof *DIRS && media; i++) {
+            char *n = xasprintf("%s%s", i % 2 ? name : stem, DIRS[i / 2]), *p = path_join(d, n);
+            if (dir_exists(p)) { found++; if (del) shell_delete(p, 0); }
+            free(n);
+            free(p);
+        }
     }
-    char *base = path_strip_ext(path);
-    char *dirs[2] = { xasprintf("%s.ulhls", path), xasprintf("%s.ulhls", base) };
-    for (int i = 0; i < 2; i++) {
-        if (dir_exists(dirs[i])) shell_delete(dirs[i], 0);
-        free(dirs[i]);
+    /* in WORK_DIR also the finished picture or sound, and joined segments (.ts) */
+    char *pat = path_join(wd, "*");
+    wchar_t *wp = wpath(pat);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(wp, &fd);
+    size_t sl = strlen(stem);
+    for (BOOL more = h != INVALID_HANDLE_VALUE; more; more = FindNextFileW(h, &fd)) {
+        char *n = w_to_u8(fd.cFileName);
+        int ours = 0;
+        if (media && !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && _strnicmp(n, stem, sl) == 0) {
+            ours = _stricmp(n + sl, ".ts") == 0;
+            for (size_t i = 0; i < sizeof TRACK / sizeof *TRACK; i++) ours |= str_istarts(n + sl, TRACK[i]);
+        }
+        if (ours) {
+            char *p = path_join(wd, n);
+            found++;
+            if (del) file_delete(p);
+            free(p);
+        }
+        free(n);
     }
-    free(base);
+    if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    if (del) work_tidy(out);
+    free(wp); free(pat); free(stem); free(wd); free(dir); free(out);
+    return found;
 }
 
 /* Only cookie files the browser bridge wrote (%TEMP%\ulc*.tmp) are deleted. */
@@ -1293,6 +1333,7 @@ static void schedule(void)
 }
 
 static void tray_balloon(const wchar_t *title, const char *text, DWORD flags);
+static void status_note(const wchar_t *text);
 static void modal_begin(void);
 static void modal_end(void);
 
@@ -1303,11 +1344,12 @@ static void finalize_removal(item *it)
     if (it->t->path) path = xstrdup(it->t->path);
     LeaveCriticalSection(&it->t->lock);
     int complete = it->state == TS_DONE;
-    /* plain Del only takes the row off the list: a paused download's
-       partial data stays (it can be added again and resumes). Shift+Del
-       ("delete the file too") removes it. */
+    /* plain Del only takes the row off the list (for an unfinished download
+       delete_selected has asked about the part downloaded so far: when kept,
+       the link can be added again and resumes). Shift+Del ("delete the file
+       too") removes it. */
     if (path && it->removing == 2) {
-        if (!complete) delete_partials(path);
+        if (!complete) partials(path, 1);
         else if (file_exists(path)) shell_delete(path, 1);   /* to the Recycle Bin */
     }
     free(path);
@@ -1622,7 +1664,7 @@ static void tray_add(void)
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = g_icon_tray;
-    lstrcpynW(nid.szTip, L"Open Download Manager", 128);
+    lstrcpynW(nid.szTip, L"Open Download Accelerator", 128);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
         nid.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
@@ -1680,7 +1722,7 @@ static void hide_to_tray(void)
     ShowWindow(g_hwnd, SW_HIDE);
     if (!g_set.tray_hint) {
         g_set.tray_hint = 1;
-        tray_balloon(L"Open Download Manager is still running",
+        tray_balloon(L"Open Download Accelerator is still running",
                      "Downloads continue in the background. Click this icon to open the window, "
                      "or right-click it and choose Exit to quit.", NIIF_INFO);
         settings_save();
@@ -2324,7 +2366,7 @@ static void open_item(item *it)
     if (!it || it->state != TS_DONE) return;
     if (!it->path || !file_exists(it->path)) {
         modal_begin();                 /* no tray "Exit" underneath the message box */
-        msgbox(g_hwnd, L"The file was moved or deleted.", L"Open Download Manager", MB_OK | MB_ICONINFORMATION);
+        msgbox(g_hwnd, L"The file was moved or deleted.", L"Open Download Accelerator", MB_OK | MB_ICONINFORMATION);
         modal_end();
         return;
     }
@@ -2347,12 +2389,14 @@ static void open_folder_of(item *it)
             if (SUCCEEDED(hr)) return;
         }
     }
-    char *folder = it->path ? path_dirname(it->path) : xstrdup(it->dir ? it->dir : g_set.dir);
+    char *shown = it->path ? work_outside(it->path) : NULL;
+    char *folder = shown ? path_dirname(shown) : xstrdup(it->dir ? it->dir : g_set.dir);
     if (!dir_exists(folder)) dir_create(folder);
     wchar_t *w = u8_to_w(folder);
     ShellExecuteW(g_hwnd, L"open", w, NULL, NULL, SW_SHOWNORMAL);
     free(w);
     free(folder);
+    free(shown);
 }
 
 static void activate(item *it)
@@ -2415,6 +2459,11 @@ static void modal_end(void)
     if (--g_modal == 0 && g_exit_pending) PostMessageW(g_hwnd, WM_COMMAND, IDM_EXIT, 0);
 }
 
+static int has_partials(const item *it)
+{
+    return it->state != TS_DONE && it->path && partials(it->path, 0) > 0;
+}
+
 static void delete_selected(int with_files)
 {
     item **sel;
@@ -2439,16 +2488,138 @@ static void delete_selected(int with_files)
         }
         msg[399] = 0;
         modal_begin();
-        int r = msgbox(g_hwnd, msg, L"Open Download Manager", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
+        int r = msgbox(g_hwnd, msg, L"Open Download Accelerator", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
         modal_end();
         if (r != IDOK || g_exiting) { free(sel); return; }
         /* the selection may have changed meanwhile: keep only items still listed */
         int m = 0;
         for (int k = 0; k < n; k++) if (index_of(sel[k]) >= 0) sel[m++] = sel[k];
         n = m;
+    } else {
+        /* the part downloaded so far is out of sight: ask instead of leaving it behind */
+        int parts = 0;
+        for (int k = 0; k < n; k++) if (has_partials(sel[k])) parts++;
+        if (parts) {
+            wchar_t msg[500], nm[200];
+            u8w(sel[0]->name, nm, 200);
+            if (n == 1) _snwprintf(msg, 500, L"\"%ls\" is not finished. Delete the part downloaded so far as well?", nm);
+            else _snwprintf(msg, 500, L"%d of these downloads are not finished. Delete the parts downloaded so far as well?", parts);
+            msg[499] = 0;
+            wcsncat(msg, L"\n\nNo: it is kept, and adding the same link again continues it.", 499 - wcslen(msg));
+            modal_begin();
+            int r = msgbox(g_hwnd, msg, L"Open Download Accelerator", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
+            modal_end();
+            if ((r != IDYES && r != IDNO) || g_exiting) { free(sel); return; }
+            /* meanwhile some may have finished, or left the list */
+            int m = 0, u = 0;
+            for (int k = 0; k < n; k++) {
+                if (index_of(sel[k]) < 0) continue;
+                item *it = sel[k];
+                sel[k] = sel[m];
+                sel[m++] = it;
+                if (r == IDYES && it->state != TS_DONE) { sel[m - 1] = sel[u]; sel[u++] = it; }
+            }
+            if (u) remove_items(sel, u, 1);
+            if (m > u) remove_items(sel + u, m - u, 0);
+            free(sel);
+            return;
+        }
     }
     remove_items(sel, n, with_files);
     free(sel);
+}
+
+/* ------------------------------------------------------------------ */
+/* clean up: unfinished data that no download in the list needs         */
+/* ------------------------------------------------------------------ */
+static int add_folder(char ***v, int n, char *dir)           /* takes `dir` */
+{
+    for (int i = 0; i < n; i++) if (same_dir((*v)[i], dir)) { free(dir); return n; }
+    *v = xrealloc(*v, sizeof **v * (size_t)(n + 1));
+    (*v)[n] = dir;
+    return n + 1;
+}
+
+/* an unfinished download in the list may go on with it */
+static int is_listed(const char *stem)
+{
+    for (int i = 0; i < g_n; i++) {
+        const item *it = g_items[i];
+        const char *name = it->path ? path_basename(it->path) : it->out_name ? it->out_name : it->name;
+        if (it->state == TS_DONE || !name) continue;
+        char *s = work_stem(name);
+        int same = _stricmp(s, stem) == 0;
+        free(s);
+        if (same) return 1;
+    }
+    return 0;
+}
+
+static void clean_up(HWND owner)
+{
+    char **dirs = NULL;
+    int nd = add_folder(&dirs, 0, xstrdup(g_set.dir));
+    for (int c = 0; c < UL_NCATS; c++) nd = add_folder(&dirs, nd, path_join(g_set.dir, category_name(c)));
+    for (int i = 0; i < g_n; i++) {
+        const item *it = g_items[i];
+        char *p = it->path ? work_outside(it->path) : NULL;
+        if (p) nd = add_folder(&dirs, nd, path_dirname(p));
+        else if (it->dir) nd = add_folder(&dirs, nd, xstrdup(it->dir));
+        free(p);
+    }
+    work_item *v = NULL;
+    int n = 0, kinds = 0, more = 0, failed = 0;
+    for (int i = 0; i < nd; i++) { n = work_list(dirs[i], &v, n); free(dirs[i]); }
+    free(dirs);
+
+    int64_t all = 0;
+    sbuf names = { 0 };
+    for (int i = 0; i < n; i++) {
+        if (!v[i].busy && is_listed(v[i].stem)) v[i].busy = 3;
+        if (v[i].busy) continue;
+        if (v[i].size > 0) all += v[i].size;
+        int seen = 0;
+        for (int k = 0; k < i && !seen; k++) seen = !v[k].busy && _stricmp(v[k].stem, v[i].stem) == 0;
+        if (seen) continue;
+        if (++kinds <= 8) sb_printf(&names, "    %.60s%s\n", v[i].stem, strlen(v[i].stem) > 60 ? "..." : "");
+        else more++;
+    }
+    if (more) sb_printf(&names, "    and %d more\n", more);
+
+    modal_begin();
+    if (!kinds) {
+        msgbox(owner, L"Nothing to clean up.\n\nWhat the unfinished downloads in the list have loaded so far is kept.",
+               L"Open Download Accelerator", MB_OK | MB_ICONINFORMATION);
+    } else {
+        char size[32], text[1400];
+        snprintf(text, sizeof text, "%s from unfinished downloads that are no longer in the list:\n\n%s\n"
+                                    "Delete it? Your finished files are not touched.", fmt_size(all, size, sizeof size), names.s);
+        wchar_t *w = u8_to_w(text);
+        int r = msgbox(owner, w, L"Open Download Accelerator", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        free(w);
+        for (int i = 0; i < n && r == IDYES && !g_exiting; i++) {
+            /* added to the list again while the question was open? */
+            if (v[i].busy || is_listed(v[i].stem)) continue;
+            if (work_remove(&v[i]) != 0) failed++;
+            char *o = work_outside(v[i].path);
+            work_tidy(o);
+            free(o);
+        }
+        if (failed) {
+            wchar_t m[200];
+            _snwprintf(m, 200, L"%d file%ls could not be deleted: in use by another program?", failed, failed == 1 ? L"" : L"s");
+            m[199] = 0;
+            msgbox(owner, m, L"Open Download Accelerator", MB_OK | MB_ICONWARNING);
+        } else if (r == IDYES) {
+            wchar_t m[100];
+            _snwprintf(m, 100, L"Cleaned up: %hs freed.", size);
+            m[99] = 0;
+            status_note(m);
+        }
+    }
+    modal_end();
+    sb_free(&names);
+    work_list_free(v, n);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2610,7 +2781,11 @@ static void detail_paint(HWND hwnd)
 
         detail_field(dc, x1, y, lw, W - pad, labels[6], it->t->url, C_TEXT, DT_END_ELLIPSIS);
         y += rh;
-        if (it->path) snprintf(buf, sizeof buf, "%s", it->path);
+        if (it->path) {
+            char *shown = work_outside(it->path);
+            snprintf(buf, sizeof buf, "%s", shown);
+            free(shown);
+        }
         else snprintf(buf, sizeof buf, "%s  (folder)", it->dir ? it->dir : g_set.dir);
         detail_field(dc, x1, y, lw, W - pad, labels[7], buf, C_TEXT, DT_PATH_ELLIPSIS);
 
@@ -2981,9 +3156,9 @@ static void update_status(void)
     if (wcscmp(wb, last_b)) { SendMessageW(g_sb, SB_SETTEXTW, 1, (LPARAM)wb); wcscpy(last_b, wb); }
 
     char tip[128];
-    if (active) snprintf(tip, sizeof tip, "Open Download Manager\n%d downloading \xC2\xB7 %s/s", active, fmt_size(speed, s, sizeof s));
-    else if (queued) snprintf(tip, sizeof tip, "Open Download Manager\n%d queued", queued);
-    else snprintf(tip, sizeof tip, "Open Download Manager");
+    if (active) snprintf(tip, sizeof tip, "Open Download Accelerator\n%d downloading \xC2\xB7 %s/s", active, fmt_size(speed, s, sizeof s));
+    else if (queued) snprintf(tip, sizeof tip, "Open Download Accelerator\n%d queued", queued);
+    else snprintf(tip, sizeof tip, "Open Download Accelerator");
     wchar_t wt[128];
     u8w(tip, wt, 128);
     if (wcscmp(wt, last_tip)) { tray_tip(wt); wcscpy(last_tip, wt); }
@@ -3270,9 +3445,9 @@ static void help_on_log(ul_task *t, int kind, const char *msg)
 static unsigned __stdcall connect_thread(void *arg)
 {
     char *dir = exe_dir();
-    char *exe = path_join(dir, "odm.exe");
+    char *exe = path_join(dir, "oda.exe");
     if (!file_exists(exe)) {
-        char *m = xasprintf("odm.exe was not found in %s.\nIt must be in the same folder as odm-gui.exe.\n", dir);
+        char *m = xasprintf("oda.exe was not found in %s.\nIt must be in the same folder as oda-gui.exe.\n", dir);
         help_out(m);
         free(m);
     } else {
@@ -3289,7 +3464,7 @@ static unsigned __stdcall connect_thread(void *arg)
         free(out);
         if (rc == 0) help_out("\nDone. Load the extension folder below in your browser if you have not yet.\n");
         else {
-            char *m = xasprintf("\nodm.exe --install failed (exit code %d).\n", rc);
+            char *m = xasprintf("\noda.exe --install failed (exit code %d).\n", rc);
             help_out(m);
             free(m);
         }
@@ -3322,7 +3497,7 @@ static void start_connect(void)
     if (g_connect_busy) return;
     if (g_connect_thread) { CloseHandle(g_connect_thread); g_connect_thread = NULL; }
     help_clear();
-    help_out("Connecting Open Download Manager to your browsers...\n");
+    help_out("Connecting Open Download Accelerator to your browsers...\n");
     InterlockedExchange(&g_connect_busy, 1);
     g_connect_thread = (HANDLE)_beginthreadex(NULL, 0, connect_thread, NULL, 0, NULL);
     if (!g_connect_thread) { InterlockedExchange(&g_connect_busy, 0); help_out("Error: cannot start a thread\n"); }
@@ -3391,10 +3566,10 @@ static void settings_refresh(HWND d, unsigned *shown, int *last_busy)
 }
 
 /* ------------------------------------------------------------------ */
-/* "Add Open Download Manager to your browser" (#13). Browsers do not let a program  */
+/* "Add Open Download Accelerator to your browser" (#13). Browsers do not let a program  */
 /* add an extension that is not in their store, so the user is walked   */
 /* through Load unpacked; the window notices when the extension talks   */
-/* to Open Download Manager (browser_connected) and is not shown again.              */
+/* to Open Download Accelerator (browser_connected) and is not shown again.              */
 /* ------------------------------------------------------------------ */
 static int browser_installed(const wchar_t *exe)   /* registered under App Paths? */
 {
@@ -3419,7 +3594,7 @@ static char *extension_dir(void)
 static void browser_status(HWND d)
 {
     int ok = browser_connected();
-    SetDlgItemTextW(d, IDC_B_STATUS, ok ? L"\x2713  Connected - Open Download Manager is ready in your browser."
+    SetDlgItemTextW(d, IDC_B_STATUS, ok ? L"\x2713  Connected - Open Download Accelerator is ready in your browser."
                                         : L"Not added yet. This window notices when it is.");
     SetDlgItemTextW(d, IDCANCEL, ok ? L"Done" : L"Close");
 }
@@ -3598,7 +3773,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 ShellExecuteW(d, L"open", we, NULL, NULL, SW_SHOWNORMAL);
                 free(we);
             } else {
-                msgbox(d, L"The extension folder was not found next to odm-gui.exe.", L"Settings",
+                msgbox(d, L"The extension folder was not found next to oda-gui.exe.", L"Settings",
                             MB_OK | MB_ICONINFORMATION);
             }
             free(ext);
@@ -3620,6 +3795,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_S_CONNECT:                  /* "Add to browser...": the step-by-step window (#13) */
             open_browser_guide(d);
             settings_refresh(d, &shown, &last_busy);
+            return TRUE;
+        case IDC_S_CLEAN:
+            clean_up(d);
             return TRUE;
         case IDC_S_YTDLP:
             start_ytdlp();
@@ -3888,6 +4066,8 @@ static void list_menu(LPARAM lp)
             AppendMenuW(m, MF_SEPARATOR, 0, NULL);
             AppendMenuW(m, MF_STRING, IDM_RESUMEALL, L"&Resume all");
             AppendMenuW(m, MF_STRING, IDM_PAUSEALL, L"Pa&use all");
+            AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(m, MF_STRING, IDM_CLEANUP, L"&Clean up unfinished data...");
             TrackPopupMenuEx(m, TPM_RIGHTBUTTON, pt.x, pt.y, g_hwnd, NULL);
             DestroyMenu(m);
             return;
@@ -4062,6 +4242,9 @@ static void on_command(int id, int code)
     case IDM_EXIT:
         do_exit();
         break;
+    case IDM_CLEANUP:
+        if (!g_modal) clean_up(g_hwnd);
+        break;
     case IDM_CHECKUPDATE:                    /* tray menu (#11) */
         start_update_check(1);
         break;
@@ -4223,9 +4406,9 @@ static void stop_all_and_wait(DWORD ms)
 
 /* ------------------------------------------------------------------ */
 /* updates (#10, #11): checked in the background, never in the way.     */
-/* yt-dlp updates itself quietly; for Open Download Manager the user is asked once   */
+/* yt-dlp updates itself quietly; for Open Download Accelerator the user is asked once   */
 /* (when they come to the window), then the new setup downloads and     */
-/* installs silently when no download is running, and Open Download Manager starts   */
+/* installs silently when no download is running, and Open Download Accelerator starts   */
 /* again.                                                               */
 /* ------------------------------------------------------------------ */
 typedef struct {
@@ -4298,7 +4481,7 @@ static int setup_is_genuine(const char *path, const ul_release *rel)
     return ok;
 }
 
-/* run the downloaded setup silently; restart = start Open Download Manager again after it */
+/* run the downloaded setup silently; restart = start Open Download Accelerator again after it */
 static void update_install(int restart)
 {
     if (g_upd_state != UPD_READY || !g_upd_setup) return;
@@ -4353,12 +4536,12 @@ static void update_ask(void)
     int self = installed_by_setup() && g_upd_rel.setup_url[0] && g_upd_rel.setup_sha256[0];
     wchar_t msg[600];
     swprintf(msg, 600, self
-             ? L"Open Download Manager %hs is available (you have %hs).\n\nUpdate now? It downloads in the background and "
+             ? L"Open Download Accelerator %hs is available (you have %hs).\n\nUpdate now? It downloads in the background and "
                L"installs itself when no download is running, then starts again."
-             : L"Open Download Manager %hs is available (you have %hs).\n\nOpen the download page?",
+             : L"Open Download Accelerator %hs is available (you have %hs).\n\nOpen the download page?",
              g_upd_rel.version, UL_VERSION);
     modal_begin();
-    int r = msgbox(g_hwnd, msg, L"Open Download Manager update", MB_YESNO | MB_ICONINFORMATION);
+    int r = msgbox(g_hwnd, msg, L"Open Download Accelerator update", MB_YESNO | MB_ICONINFORMATION);
     modal_end();
     if (r != IDYES) return;                       /* asked again at the next daily check */
     if (!self) {
@@ -4369,7 +4552,7 @@ static void update_ask(void)
     }
     wchar_t tmp[MAX_PATH + 1];
     if (!GetTempPathW(MAX_PATH + 1, tmp)) return;
-    char *td = w_to_u8(tmp), *dir = path_join(td, "ODM-update");
+    char *td = w_to_u8(tmp), *dir = path_join(td, "ODA-update");
     free(td);
     dir_create(dir);
     upd_dl *d = xcalloc(1, sizeof *d);
@@ -4378,11 +4561,11 @@ static void update_ask(void)
     free(dir);
     g_upd_state = UPD_DOWNLOADING;
     HANDLE th = (HANDLE)_beginthreadex(NULL, 0, update_download_thread, d, 0, NULL);
-    if (th) { CloseHandle(th); status_note(L"Downloading the Open Download Manager update in the background..."); }
+    if (th) { CloseHandle(th); status_note(L"Downloading the Open Download Accelerator update in the background..."); }
     else { g_upd_state = UPD_AVAILABLE; free(d->dest); free(d); }
 }
 
-/* a newer version: ask now if the user is looking at Open Download Manager, else when they come to it */
+/* a newer version: ask now if the user is looking at Open Download Accelerator, else when they come to it */
 static void update_offer(void)
 {
     if (g_hwnd == GetForegroundWindow() && IsWindowVisible(g_hwnd) && !g_modal) {
@@ -4391,7 +4574,7 @@ static void update_offer(void)
     }
     g_upd_ask_pending = 1;
     char text[200];
-    snprintf(text, sizeof text, "Open Download Manager %s is available. Click here to update.", g_upd_rel.version);
+    snprintf(text, sizeof text, "Open Download Accelerator %s is available. Click here to update.", g_upd_rel.version);
     tray_balloon(L"Update available", text, NIIF_INFO);
     g_balloon_update = 1;
 }
@@ -4418,7 +4601,7 @@ static void on_update_result(upd_job *j)
                                  j->yrc == 1 ? L"\n\nyt-dlp was updated." : L"");
         else swprintf(msg, 500, L"Could not check for updates:\n%hs", j->err);
         modal_begin();
-        msgbox(g_hwnd, msg, L"Open Download Manager", MB_OK | (j->rc == 0 ? MB_ICONINFORMATION : MB_ICONWARNING));
+        msgbox(g_hwnd, msg, L"Open Download Accelerator", MB_OK | (j->rc == 0 ? MB_ICONINFORMATION : MB_ICONWARNING));
         modal_end();
     }
     free(j);
@@ -4444,7 +4627,7 @@ static void do_exit(void)
     stop_all_and_wait(5000);
     save_list();
     settings_save();
-    update_install(0);                      /* a downloaded update installs as Open Download Manager closes */
+    update_install(0);                      /* a downloaded update installs as Open Download Accelerator closes */
     trace("exit: saved, closing the window");
     DestroyWindow(g_hwnd);
 }
@@ -4510,7 +4693,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_SIZE:
         /* Minimize is a normal minimize: the window stays on the taskbar
-           (people look for it there). Only closing it keeps Open Download Manager
+           (people look for it there). Only closing it keeps Open Download Accelerator
            running in the notification area - see WM_CLOSE. */
         if (wp == SIZE_MINIMIZED) return 0;
         layout();
@@ -4633,15 +4816,15 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             free(g_upd_setup);
             g_upd_setup = (char *)lp;
             g_upd_state = UPD_READY;
-            status_note(L"The Open Download Manager update is ready - it installs when no download is running.");
+            status_note(L"The Open Download Accelerator update is ready - it installs when no download is running.");
             update_try_install();
         } else {
             free((char *)lp);
             g_upd_state = UPD_AVAILABLE;
-            status_note(L"The Open Download Manager update could not be downloaded; it will be offered again later.");
+            status_note(L"The Open Download Accelerator update could not be downloaded; it will be offered again later.");
         }
         return 0;
-    case WM_ACTIVATE:                        /* the user came to Open Download Manager: ask about a waiting update */
+    case WM_ACTIVATE:                        /* the user came to Open Download Accelerator: ask about a waiting update */
         if (LOWORD(wp) != WA_INACTIVE && g_upd_ask_pending && !g_modal)
             PostMessageW(hwnd, WM_COMMAND, IDM_UPDATEASK, 0);
         break;
@@ -4821,13 +5004,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
     g_inst = hinst;
     load_dpi_api();
     wchar_t ov[16];
-    if (GetEnvironmentVariableW(L"ODM_TEST_DPI", ov, 16)) {
+    if (GetEnvironmentVariableW(L"ODA_TEST_DPI", ov, 16)) {
         int v = _wtoi(ov);
         if (v >= 72 && v <= 480) g_dpi_override = (UINT)v;
     }
     InitializeCriticalSection(&g_help_lock);
     wchar_t tr[MAX_PATH];
-    DWORD trn = GetEnvironmentVariableW(L"ODM_TRACE", tr, MAX_PATH);
+    DWORD trn = GetEnvironmentVariableW(L"ODA_TRACE", tr, MAX_PATH);
     if (trn && trn < MAX_PATH) g_trace = _wfopen(tr, L"a");
 
     /* command line */
@@ -4867,19 +5050,24 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
     }
 
 #ifdef UL_REAL_WINDOW
-    /* the version called U-loader works on the same downloads: never both at
+    /* a version with an earlier name works on the same downloads: never both at
        once (after an update it may still be closing) */
-    for (int k = 0; k < 80 && FindWindowW(OLD_GUI_CLASS, NULL); k++) Sleep(100);
-    if (FindWindowW(OLD_GUI_CLASS, NULL)) {
-        MessageBoxW(NULL, L"U-loader, the earlier version of this program, is still running.\n\n"
-                          L"Close it (right-click its icon next to the clock > Exit), then start Open Download Manager again.",
-                    L"Open Download Manager", MB_OK | MB_ICONINFORMATION);
-        return 1;
+    static const wchar_t *const OLD[] = { OLD_GUI_CLASSES }, *const OLD_NAME[] = { L"Open Download Manager", L"U-loader" };
+    for (size_t i = 0; i < sizeof OLD / sizeof *OLD; i++) {
+        for (int k = 0; k < 80 && FindWindowW(OLD[i], NULL); k++) Sleep(100);
+        if (FindWindowW(OLD[i], NULL)) {
+            wchar_t m[400];
+            swprintf(m, 400, L"%ls, the earlier version of this program, is still running.\n\n"
+                             L"Close it (right-click its icon next to the clock > Exit), then start Open Download Accelerator again.",
+                     OLD_NAME[i]);
+            MessageBoxW(NULL, m, L"Open Download Accelerator", MB_OK | MB_ICONINFORMATION);
+            return 1;
+        }
     }
 #endif
 
     /* one window per user session */
-    HANDLE mtx = CreateMutexW(NULL, FALSE, L"Local\\OpenDownloadManagerSingleInstance");
+    HANDLE mtx = CreateMutexW(NULL, FALSE, L"Local\\OpenDownloadAcceleratorSingleInstance");
     g_mtx = mtx;                            /* closed by update_install() before the setup runs */
     /* owned only when the wait says so (WAIT_ABANDONED: its owner died -
        ours now); after a timeout it must not be released */
@@ -4932,11 +5120,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
     dc.lpszClassName = DETAIL_CLASS;
     RegisterClassExW(&dc);
 
-    g_hwnd = CreateWindowExW(0, UL_GUI_CLASS, L"Open Download Manager", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    g_hwnd = CreateWindowExW(0, UL_GUI_CLASS, L"Open Download Accelerator", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                              CW_USEDEFAULT, CW_USEDEFAULT, 1000, 650, NULL, NULL, hinst, NULL);
     if (!g_hwnd) {
         if (owned) ReleaseMutex(mtx);
-        MessageBoxW(NULL, L"Could not create the Open Download Manager window.", L"Open Download Manager", MB_OK | MB_ICONERROR);
+        MessageBoxW(NULL, L"Could not create the Open Download Accelerator window.", L"Open Download Accelerator", MB_OK | MB_ICONERROR);
         return 1;
     }
     load_list();
@@ -4958,7 +5146,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
     if (job && !accept_job(job)) {
         modal_begin();
         msgbox(g_hwnd, L"The download request could not be read (the job file is missing or invalid).",
-                    L"Open Download Manager", MB_OK | MB_ICONWARNING);
+                    L"Open Download Accelerator", MB_OK | MB_ICONWARNING);
         modal_end();
     }
     if (nlinks) add_plain_links(links, nlinks);

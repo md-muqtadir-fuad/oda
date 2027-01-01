@@ -1,14 +1,13 @@
-"""FTP test matrix for Open Download Manager (Python 3.8, stdlib only).
+"""FTP test matrix for Open Download Accelerator (Python 3.8, stdlib only).
 
     python -I run_tests.py                 all local tests
     python -I run_tests.py basic drop_fin  only these
     python -I run_tests.py real            public-server sanity check (needs internet)
     python -I run_tests.py --list
 
-Uses odm.exe and ftpserver.py next to this script (ODM_EXE overrides
+Uses oda.exe and ftpserver.py next to this script (ODA_EXE overrides
 the exe), test files in ./root, scratch output in ./work.
 """
-import ctypes
 import hashlib
 import json
 import os
@@ -18,7 +17,10 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXE = os.environ.get("ODM_EXE") or os.path.join(HERE, "odm.exe")
+sys.path.insert(0, os.path.dirname(HERE))
+import oskit  # noqa: E402
+
+EXE = os.environ.get("ODA_EXE") or os.path.join(HERE, oskit.prog("oda"))
 SERVER = os.path.join(HERE, "ftpserver.py")
 ROOT = os.path.join(HERE, "root")
 WORK = os.path.join(HERE, "work")
@@ -127,25 +129,19 @@ def clean(out):
 
 
 def spawn_console(args, cwd, logpath):
-    """odm in its own (hidden) console, so a real Ctrl+C can be sent to it."""
-    # "Ignore Ctrl+C" is inherited by child processes; when this runner was
-    # started from a tool that set it, odm would never see the Ctrl+C.
-    ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
-    si = subprocess.STARTUPINFO()
-    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    si.wShowWindow = 0
+    """oda in its own (hidden) console, so a real Ctrl+C can be sent to it."""
     lf = open(logpath, "wb")
-    p = subprocess.Popen([EXE] + [str(a) for a in args], cwd=cwd, stdout=lf, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=si)
+    p = oskit.popen_console([EXE] + [str(a) for a in args], hidden=True, cwd=cwd, stdout=lf,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     return p, lf
 
 
-def ctrl_c(pid):
-    return subprocess.run([SENDCTRLC, str(pid)], timeout=15).returncode
+def ctrl_c(p):
+    return oskit.ctrl_c(p, SENDCTRLC)
 
 
 def leftovers(d):
-    return [f for f in os.listdir(d) if f.endswith(".ulpart") or f.endswith(".ulstate")]
+    return [f for f in os.listdir(d) if f == oskit.WORK_DIR or f.endswith((".ulpart", ".ulstate"))]
 
 
 def record(name, ok, detail):
@@ -361,7 +357,7 @@ def t_pause():
         p, lf = spawn_console(["-c", "8", "-d", d, u], d, os.path.join(WORK, name + ".1.log"))
         time.sleep(3.5)
         t0 = time.time()
-        sc = ctrl_c(p.pid)
+        sc = ctrl_c(p)
         try:
             rc1 = p.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -370,8 +366,8 @@ def t_pause():
         stop_s = time.time() - t0
         lf.close()
         s.stop()
-    part = os.path.join(d, "big.bin.ulpart")
-    state = os.path.join(d, "big.bin.ulstate")
+    part = oskit.work(os.path.join(d, "big.bin")) + ".ulpart"
+    state = oskit.work(os.path.join(d, "big.bin")) + ".ulstate"
     have_state = os.path.isfile(state) and os.path.isfile(part)
     with Srv(name=name + "2") as s:
         rc2, out, dt = ul(["-c", "8", "-d", d, "ftp://127.0.0.1:%d/big.bin" % s.port], d)
@@ -415,7 +411,7 @@ def t_abort_greeting():
         p, lf = spawn_console(["-c", "8", "-t", "30", "-d", d, u], d, os.path.join(WORK, name + ".log"))
         time.sleep(2.0)
         t0 = time.time()
-        sc = ctrl_c(p.pid)
+        sc = ctrl_c(p)
         try:
             rc = p.wait(timeout=40)
         except subprocess.TimeoutExpired:

@@ -8,7 +8,7 @@ import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *  # noqa
 
-FAKE = os.path.join(ADV, "harness", "fake_ytdlp2.exe")
+FAKE = os.path.join(ADV, "harness", oskit.prog("fake_ytdlp2"))
 
 
 def hdr_lines(S):
@@ -44,7 +44,7 @@ def main():
         # 4. yt-dlp http_headers containing a Cookie, media URL redirects to another host
         tools = os.path.join(d, "tools")
         os.makedirs(tools)
-        shutil.copy(FAKE, os.path.join(tools, "yt-dlp.exe"))
+        shutil.copy(FAKE, os.path.join(tools, oskit.prog("yt-dlp")))
         ytout = os.path.join(d, "ytout.txt")
         media = A.url("/redir?to=" + urllib.parse.quote(b_url))
         open(ytout, "wb").write(ulvid([media], ext="bin", headers={"Cookie": "YTSECRET=1", "User-Agent": "x"},

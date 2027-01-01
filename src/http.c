@@ -1,10 +1,10 @@
 /*
- * Open Download Manager - HTTP(S) client built on WinHTTP (ships with Windows; handles
+ * Open Download Accelerator - HTTP(S) client built on WinHTTP (ships with Windows; handles
  * TLS and proxies without any third-party library). Redirects are followed
  * here, not by WinHTTP, so cookies are only ever sent to the hosts they
  * belong to. ftp:// URLs are handed to ftp.c behind the same interface.
  */
-#include "odm.h"
+#include "oda.h"
 #include <errno.h>
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
@@ -326,7 +326,7 @@ static char *query_header(HINTERNET h, DWORD what, int raw)
     return r;
 }
 
-/* ODM_HTTP_TRACE=<file>: log every exchange (headers exactly as WinHTTP
+/* ODA_HTTP_TRACE=<file>: log every exchange (headers exactly as WinHTTP
    sent them, and the server's answer). Cookie / Authorization / Set-Cookie
    values are blanked, so the log can be shared when reporting a problem. */
 static void trace_exchange(HINTERNET h, const char *url)
@@ -336,7 +336,7 @@ static void trace_exchange(HINTERNET h, const char *url)
     static CRITICAL_SECTION lock;
     if (InterlockedCompareExchange(&checked, 1, 0) == 0) {
         InitializeCriticalSection(&lock);
-        DWORD n = GetEnvironmentVariableA("ODM_HTTP_TRACE", tpath, sizeof tpath);
+        DWORD n = GetEnvironmentVariableA("ODA_HTTP_TRACE", tpath, sizeof tpath);
         if (!n || n >= sizeof tpath) tpath[0] = 0;
         InterlockedExchange(&checked, 2);
     }
@@ -583,6 +583,7 @@ werr:;
     win_errstr(e, err, errlen);
     free(path);
     http_close(r);
+    SetLastError(e);                     /* for download_url */
     return -1;
 }
 

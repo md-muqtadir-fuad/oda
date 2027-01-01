@@ -1,12 +1,12 @@
-"""The "Add Open Download Manager to your browser" window (#13).
+"""The "Add Open Download Accelerator to your browser" window (#13).
 
   1. first start, the extension never connected: the window appears with the extension folder
   2. the extension says hello (the native host writes browser.txt): it shows "Connected" / "Done"
   3. after Done it is not shown again
 
 The browser buttons are not clicked (they would open the real Edge / Chrome).
-Run like the other window tests: a test build (ODM_TEST_CLASS) in tests/gui/build/,
-with NO odm.exe next to it (the window would register the browser connection).
+Run like the other window tests: a test build (ODA_TEST_CLASS) in tests/gui/build/,
+with NO oda.exe next to it (the window would register the browser connection).
 """
 import os
 import shutil
@@ -19,10 +19,10 @@ import uitest as U  # noqa: E402
 sys.stdout.reconfigure(errors="replace")         # the status text has a check mark
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXE = os.path.join(HERE, "build", "odm-gui.exe")
+EXE = os.path.join(HERE, "build", "oda-gui.exe")
 T = os.path.join(HERE, "t4")
 DATA, OUT = os.path.join(T, "data"), os.path.join(T, "out")
-TITLE = "Add Open Download Manager to your browser"
+TITLE = "Add Open Download Accelerator to your browser"
 results = []
 
 
@@ -32,8 +32,8 @@ def ok(name, cond, detail=""):
 
 
 def main():
-    if os.path.exists(os.path.join(os.path.dirname(EXE), "odm.exe")):
-        print("refusing to run: odm.exe next to the test build would register the browser connection")
+    if os.path.exists(os.path.join(os.path.dirname(EXE), "oda.exe")):
+        print("refusing to run: oda.exe next to the test build would register the browser connection")
         return 2
     shutil.rmtree(T, ignore_errors=True)
     os.makedirs(DATA)

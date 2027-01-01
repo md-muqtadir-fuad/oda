@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.5.0 (2027-01-02)
+
+### New name
+- **Open Download Manager is now called Open Download Accelerator**, because another program already had that
+  name. The window is `oda-gui.exe` and the command line is `oda` instead of `odm`. Settings and the download
+  list are copied from `%APPDATA%\Open Download Manager` (or `U-loader`) on the first start, and the old folder is
+  left as it is. Unfinished downloads resume and the browser extension stays connected. Version 1.4.0 updates
+  itself to this version.
+
+### New
+- **Linux** ([#24](https://github.com/md-muqtadir-fuad/odm/issues/24)): the command line version as one file of
+  about 0.5 MB that needs nothing else, for PCs (x86_64) and 64-bit ARM devices such as a Raspberry Pi, a NAS or
+  a router (arm64). Downloads, resuming, FTP, HLS streams, torrents, video sites with yt-dlp and the browser
+  extension work as on Windows. There is no window yet.
+- **Clean up**: *Settings > Clean up* (or a right-click on an empty part of the list, or `oda --clean`) finds what
+  unfinished downloads that are no longer in the list have left on the disk, shows names and size, and deletes it if
+  you agree. Running and listed downloads are never touched.
+
+### Changed
+- **Only finished files show up in the download folder.** Partial files, the segments of a stream, and picture and
+  sound waiting to be joined are kept in a hidden folder (`.oda-temp`) next to them, on the same drive, and it
+  disappears with the last of them. Downloads begun by an earlier version continue where they are. Torrents still
+  write into the download folder directly.
+- *Del* on an unfinished download asks whether the part loaded so far should go too.
+
+### Fixed
+- `-o NAME` was ignored for HLS streams.
+- A site with a bad certificate is reported much sooner (it was asked four times first).
+- The logo in the setup no longer sticks to the corner of the window, and the blue backgrounds are gone.
+- Without FFmpeg, a video that comes as separate picture and sound is still saved as two files, but now the
+  message says why and what to install.
+
 ## 1.4.0 (2027-01-01)
 
 ### New name

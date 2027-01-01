@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="OpenDownloadManager.Window" version="1.1.0.0" processorArchitecture="*"/>
-  <description>Open Download Manager</description>
+  <assemblyIdentity type="win32" name="OpenDownloadAccelerator.Window" version="1.1.0.0" processorArchitecture="*"/>
+  <description>Open Download Accelerator</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"

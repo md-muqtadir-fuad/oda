@@ -1,6 +1,6 @@
 """Interactive-mode tests: Ctrl+C while a connection is stalled, then keep using the session.
 python -I t_interactive.py [name-substring ...]
-Uses adv/harness/sendctrl.exe to deliver Ctrl+Break (or Ctrl+C with CTRL_KIND=c) to odm's own (hidden) console."""
+Uses adv/harness/sendctrl.exe to deliver Ctrl+Break (or Ctrl+C with CTRL_KIND=c) to oda's own (hidden) console."""
 import os
 import subprocess
 import sys
@@ -17,12 +17,8 @@ MiB = 1 << 20
 
 class Session:
     def __init__(self, args, cwd):
-        si = subprocess.STARTUPINFO()
-        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        si.wShowWindow = 0
-        self.p = subprocess.Popen([EXE] + args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NEW_CONSOLE,
-                                  startupinfo=si)
+        self.p = oskit.popen_console([EXE] + args, hidden=True, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT)
         self.buf = b""
         self.t = threading.Thread(target=self._rd, daemon=True)
         self.t.start()
@@ -39,7 +35,10 @@ class Session:
         self.p.stdin.flush()
 
     def ctrl_c(self):
-        subprocess.call([SENDCTRL, str(self.p.pid), CTRL_KIND])
+        if oskit.WIN:
+            subprocess.call([SENDCTRL, str(self.p.pid), CTRL_KIND])
+        else:
+            oskit.ctrl_c(self.p, None)
 
     def text(self):
         return self.buf.decode("utf-8", "replace").replace("\r", "\n")
@@ -126,7 +125,7 @@ def t_hls_pause_with_stalled_segment():
         alive = s.p.poll() is None
         code = s.p.returncode
         late = [l for l in S.requests()[nreq_at_pause:] if "/sx" in l]
-        cache = os.path.join(out, "h.ulhls")
+        cache = oskit.work(os.path.join(out, "h")) + ".ulhls"
         segs_after = sorted(os.listdir(cache)) if os.path.isdir(cache) else []
         txt = s.text()
         s.close()

@@ -1,9 +1,9 @@
-"""Does an FFmpeg build do everything Open Download Manager needs? (#12)
+"""Does an FFmpeg build do everything Open Download Accelerator needs? (#12)
 
-    python -I tests\\ffmpeg_e2e.py FFMPEG_TO_TEST [odm.exe]
+    python -I tests\\ffmpeg_e2e.py FFMPEG_TO_TEST [oda.exe]
 
 Makes real test media with a full FFmpeg (ffmpeg/ffprobe on PATH, e.g. winget
-Gyan.FFmpeg), then runs Open Download Manager with only FFMPEG_TO_TEST next to it:
+Gyan.FFmpeg), then runs Open Download Accelerator with only FFMPEG_TO_TEST next to it:
   1. an HLS stream (H.264 + AAC in MPEG-TS)         -> converted to MP4
   2. an HLS stream with separate audio               -> joined into MP4
   3. a video site: H.264 MP4 + AAC M4A (fake yt-dlp) -> joined into MP4
@@ -22,7 +22,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SMALL = os.path.abspath(sys.argv[1])
-ODM = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "odm.exe"))
+ODA = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "oda.exe"))
 FULL = shutil.which("ffmpeg")
 PROBE = shutil.which("ffprobe")
 results = []
@@ -66,7 +66,7 @@ def main():
     if not FULL or not PROBE:
         print("needs a full ffmpeg and ffprobe on PATH to make and check the test media")
         return 2
-    work = tempfile.mkdtemp(prefix="odm-ffmpeg-")
+    work = tempfile.mkdtemp(prefix="oda-ffmpeg-")
     media, app = os.path.join(work, "media"), os.path.join(work, "app")
     os.makedirs(media)
     os.makedirs(app)
@@ -86,8 +86,8 @@ def main():
         f.write('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="en",DEFAULT=YES,URI="aud.m3u8"\n'
                 '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x240,AUDIO="a"\nvid.m3u8\n')
 
-    # Open Download Manager with only the FFmpeg under test (and a fake yt-dlp) next to it
-    shutil.copy2(ODM, os.path.join(app, "odm.exe"))
+    # Open Download Accelerator with only the FFmpeg under test (and a fake yt-dlp) next to it
+    shutil.copy2(ODA, os.path.join(app, "oda.exe"))
     shutil.copy2(SMALL, os.path.join(app, "ffmpeg.exe"))
     fake = os.path.join(app, "yt-dlp.exe")
     subprocess.run(["gcc", "-O1", "-municode", os.path.join(HERE, "adversarial", "fake_ytdlp2.c"), "-o", fake], check=True)
@@ -100,14 +100,14 @@ def main():
     base = "http://127.0.0.1:%d/r/" % port
     time.sleep(0.8)
 
-    def odm(out, *args, ytout=None):
+    def oda(out, *args, ytout=None):
         e = dict(env)
         if ytout is not None:
             p = os.path.join(work, "yt-%s.txt" % os.path.basename(out))
             with open(p, "w", encoding="utf-8", newline="\n") as f:
                 f.write(ytout)
             e["FAKE_YTDLP_OUT"] = p
-        r = subprocess.run([os.path.join(app, "odm.exe"), "-d", out] + list(args),
+        r = subprocess.run([os.path.join(app, "oda.exe"), "-d", out] + list(args),
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e, timeout=120)
         return r.returncode, r.stdout.decode("utf-8", "replace")
 
@@ -117,23 +117,23 @@ def main():
 
     try:
         out = os.path.join(work, "o1")
-        rc, log = odm(out, base + "av.m3u8")
+        rc, log = oda(out, base + "av.m3u8")
         res, p = good(os.path.join(out, "av.mp4"), ["h264", "aac"])
         ok("HLS stream (MPEG-TS) converted to MP4", rc == 0 and res, "%s %s" % (p, log.strip().splitlines()[-1:]))
 
         out = os.path.join(work, "o2")
-        rc, log = odm(out, base + "both.m3u8")
+        rc, log = oda(out, base + "both.m3u8")
         res, p = good(os.path.join(out, "both.mp4"), ["h264", "aac"])
         ok("HLS stream with separate audio joined into MP4", rc == 0 and res, "%s %s" % (p, log.strip().splitlines()[-1:]))
 
         out = os.path.join(work, "o3")
-        rc, log = odm(out, "--ytdlp", "https://example.com/watch?v=x",
+        rc, log = oda(out, "--ytdlp", "https://example.com/watch?v=x",
                           ytout=ulvid([base + "v.mp4", base + "a.m4a"], "mp4", "mp4", "m4a", "h264 aac"))
         res, p = good(os.path.join(out, "h264 aac [x].mp4"), ["h264", "aac"])
         ok("H.264 video + AAC audio joined into MP4", rc == 0 and res, "%s %s" % (p, log.strip().splitlines()[-1:]))
 
         out = os.path.join(work, "o4")
-        rc, log = odm(out, "--ytdlp", "https://example.com/watch?v=x",
+        rc, log = oda(out, "--ytdlp", "https://example.com/watch?v=x",
                           ytout=ulvid([base + "v.webm", base + "a.webm"], "webm", "webm", "webm", "vp9 opus"))
         res, p = good(os.path.join(out, "vp9 opus [x].webm"), ["vp9", "opus"])
         ok("VP9 video + Opus audio joined into WebM", rc == 0 and res, "%s %s" % (p, log.strip().splitlines()[-1:]))

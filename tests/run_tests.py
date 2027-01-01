@@ -1,6 +1,6 @@
-r"""Open Download Manager regression suite.
+r"""Open Download Accelerator regression suite.
 
-    python -I tests/run_tests.py [path\to\odm.exe] [-k substring]
+    python -I tests/run_tests.py [path\to\oda.exe] [-k substring]
 
 Starts tests/server.py on a free port, runs the downloader against it in
 many good and bad situations, and checks the results byte for byte.
@@ -20,7 +20,7 @@ import time
 import traceback
 import urllib.parse
 
-# a failure report may quote Open Download Manager's progress bar: never crash on a
+# a failure report may quote Open Download Accelerator's progress bar: never crash on a
 # console code page that cannot print it
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -30,7 +30,10 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-EXE = os.path.join(ROOT, "odm.exe")
+sys.path.insert(0, HERE)
+import oskit  # noqa: E402
+
+EXE = os.path.join(ROOT, oskit.prog("oda"))
 ONLY = None
 args = sys.argv[1:]
 while args:
@@ -40,24 +43,24 @@ while args:
     else:
         EXE = os.path.abspath(a)
 
-WORK = tempfile.mkdtemp(prefix="odm-tests-")
+WORK = tempfile.mkdtemp(prefix="oda-tests-")
 FIX = os.path.join(WORK, "fixture")
 LOG = os.path.join(WORK, "requests.log")
 os.makedirs(FIX)
 ENV = dict(os.environ)
-# Open Download Manager writes into its data folder (the native host marks the extension as seen):
-# never the real %APPDATA%\Open Download Manager
-ENV["ODM_DATA"] = os.path.join(WORK, "data")
+# Open Download Accelerator writes into its data folder (the native host marks the extension as seen):
+# never the real %APPDATA%\Open Download Accelerator
+ENV["ODA_DATA"] = os.path.join(WORK, "data")
 # keep the real yt-dlp / ffmpeg out of the way so results are predictable
 ENV["PATH"] = os.pathsep.join(p for p in ENV.get("PATH", "").split(os.pathsep)
-                              if not os.path.isfile(os.path.join(p, "yt-dlp.exe")))
-# ... including the tools Open Download Manager finds next to itself (the repo folder keeps
+                              if not os.path.isfile(os.path.join(p, oskit.prog("yt-dlp"))))
+# ... including the tools Open Download Accelerator finds next to itself (the repo folder keeps
 # a yt-dlp.exe): the tests run a private copy of the exe
 _bin = os.path.join(WORK, "bin")
 os.makedirs(_bin)
-shutil.copy2(EXE, os.path.join(_bin, "odm.exe"))
+shutil.copy2(EXE, os.path.join(_bin, oskit.prog("oda")))
 EXE_UNDER_TEST = EXE
-EXE = os.path.join(_bin, "odm.exe")
+EXE = os.path.join(_bin, oskit.prog("oda"))
 
 
 def free_port():
@@ -129,7 +132,7 @@ def same(a, b, what="file"):
 
 
 def leftovers(d):
-    return [f for f in os.listdir(d) if f.endswith((".ulpart", ".ulstate", ".tmp"))]
+    return [f for f in os.listdir(d) if f == oskit.WORK_DIR or f.endswith((".ulpart", ".ulstate", ".tmp"))]
 
 
 # ----------------------------------------------------------------------
@@ -322,7 +325,7 @@ def resume_after_hard_kill():
         time.sleep(2.5 + attempt)
         p.kill()
         p.wait()
-        check(os.path.exists(os.path.join(d, "big30.bin.ulstate")), "no resume state after kill #%d" % (attempt + 1))
+        check(os.path.exists(oskit.work(os.path.join(d, "big30.bin")) + ".ulstate"), "no resume state after kill #%d" % (attempt + 1))
     rc, out, _ = run(["-c", "4", "-d", d, BASE + "/r/big30.bin"])
     check(rc == 0 and "resuming" in out, "exit %d\n%s" % (rc, out))
     same(os.path.join(d, "big30.bin"), F30)
@@ -332,7 +335,7 @@ def resume_after_hard_kill():
 def changed_file_restarts():
     d = outdir("changed")
     src = make("changing.bin", 8 * 1024 * 1024, seed=1)
-    p = subprocess.Popen([EXE, "-c", "4", "-d", d, BASE + "/r/changing.bin?kbps=500"],
+    p = subprocess.Popen([EXE, "-c", "4", "-d", d, BASE + "/r/changing.bin?kbps=300"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
     time.sleep(4)
     p.kill()
@@ -346,23 +349,180 @@ def changed_file_restarts():
 
 
 @test
-def ctrl_c_pause_and_resume():
+def unfinished_data_is_out_of_sight():
+    """Only finished files show up in the folder: partial files and segments are in a hidden
+    folder, which is gone afterwards. What version 1.4.0 left next to the file is continued."""
+    def start(d, url, *opts):
+        p = subprocess.Popen([EXE, "-d", d] + list(opts) + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
+        time.sleep(3.0)
+        seen = os.listdir(d)
+        p.kill()
+        p.wait()
+        check(seen == [oskit.WORK_DIR], "visible while downloading: %s" % seen)
+        w = os.path.join(d, oskit.WORK_DIR)
+        check(not oskit.WIN or os.stat(w).st_file_attributes & 2, "the folder is not hidden")
+        return w, sorted(os.listdir(w))
+
+    for old in (False, True):
+        d = outdir("sight-old" if old else "sight")
+        w, names = start(d, BASE + "/r/big30.bin?kbps=400", "-c", "4")
+        check([n for n in names if not n.endswith(".tmp")] == ["big30.bin.ulpart", "big30.bin.ulstate"], "in the folder: %s" % names)
+        if old:                                              # as 1.4.0 kept it
+            for n in names:
+                shutil.move(os.path.join(w, n), os.path.join(d, n))
+            os.rmdir(w)
+        rc, out, _ = run(["-c", "4", "-d", d, BASE + "/r/big30.bin"])
+        check(rc == 0 and "resuming" in out, "exit %d\n%s" % (rc, out))
+        same(os.path.join(d, "big30.bin"), F30)
+        check(os.listdir(d) == ["big30.bin"], "afterwards: %s" % os.listdir(d))
+
+        # a stream: segments in a folder of their own
+        lines, plain = ["#EXTM3U", "#EXT-X-TARGETDURATION:4"], b""
+        for i in range(8):
+            data = os.urandom(40000 + i)
+            plain += data
+            with open(os.path.join(FIX, "vseg%d.ts" % i), "wb") as f:
+                f.write(data)
+            lines += ["#EXTINF:4.0,", "vseg%d.ts?kbps=50" % i]
+        with open(os.path.join(FIX, "sight.m3u8"), "w") as f:
+            f.write("\n".join(lines + ["#EXT-X-ENDLIST"]) + "\n")
+        with open(os.path.join(WORK, "sight.ts"), "wb") as f:
+            f.write(plain)
+        d = outdir("sighthls-old" if old else "sighthls")
+        w, names = start(d, BASE + "/r/sight.m3u8", "-c", "1")
+        check(names == ["sight.ulhls"], "in the folder: %s" % names)
+        have = [int(n[:-4]) for n in os.listdir(os.path.join(w, "sight.ulhls")) if n.endswith(".seg")]
+        check(have, "no segment in 3 s")
+        if old:
+            shutil.move(os.path.join(w, "sight.ulhls"), os.path.join(d, "sight.ulhls"))
+            os.rmdir(w)
+        clear_log()
+        rc, out, _ = run(["-d", d, BASE + "/r/sight.m3u8"])
+        check(rc == 0, "exit %d\n%s" % (rc, out))
+        same(os.path.join(d, "sight.ts"), os.path.join(WORK, "sight.ts"))
+        check(os.listdir(d) == ["sight.ts"], "afterwards: %s" % os.listdir(d))
+        asked = [r["path"] for r in requests_log()]
+        again = [i for i in have if any("vseg%d.ts" % i in p for p in asked)]
+        check(not again, "segments %s were there and were loaded again: %s" % (again, asked))
+
+
+@test
+def folder_without_permission():
+    """The message gives the reason, not that a file in the hidden folder was not found."""
+    with open(os.path.join(FIX, "locked.m3u8"), "w") as f:
+        f.write("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nthree.bin\n#EXT-X-ENDLIST\n")
+    d = outdir("locked")
+    if oskit.WIN:
+        subprocess.check_call(["icacls", d, "/deny", "*S-1-1-0:(WD,AD)"], stdout=subprocess.DEVNULL)
+    else:
+        os.chmod(d, 0o500)
+    try:
+        if not oskit.WIN and os.access(d, os.W_OK):
+            return "skipped (this user may write everywhere)"
+        for name in ("three.bin", "locked.m3u8"):
+            rc, out, _ = run(["-R", "0", "-d", d, BASE + "/r/" + name])
+            check(rc == 1 and "(%d)" % (5 if oskit.WIN else 13) in out, "%s: exit %d\n%s" % (name, rc, out))
+    finally:
+        if oskit.WIN:
+            subprocess.check_call(["icacls", d, "/remove:d", "*S-1-1-0"], stdout=subprocess.DEVNULL)
+        else:
+            os.chmod(d, 0o700)
+
+
+@test
+def many_at_once_in_one_folder():
+    """Whoever ends last removes the hidden folder; nobody loses it while starting."""
+    d = outdir("crowd")
+    src = make("crowd.bin", 200000, seed=8)
+    ps = []
+    for k in range(40):
+        ps.append(subprocess.Popen([EXE, "-R", "1", "-d", d, "-o", "f%d.bin" % k, BASE + "/r/crowd.bin"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ENV))
+        if len(ps) >= 8:
+            p = ps.pop(0)
+            out = p.communicate(timeout=60)[0].decode("utf-8", "replace")
+            check(p.returncode == 0, "exit %d\n%s" % (p.returncode, out))
+    for p in ps:
+        out = p.communicate(timeout=60)[0].decode("utf-8", "replace")
+        check(p.returncode == 0, "exit %d\n%s" % (p.returncode, out))
+    check(sorted(os.listdir(d)) == sorted("f%d.bin" % k for k in range(40)), "in the folder: %s" % os.listdir(d))
+    for k in range(40):
+        same(os.path.join(d, "f%d.bin" % k), src)
+
+
+@test
+def clean_up_what_was_left_behind():
+    """--clean: lists the unfinished data, deletes it after a "y", never a running download's or a finished file."""
+    d = outdir("clean")
+    wd = os.path.join(d, oskit.WORK_DIR)
+    p = subprocess.Popen([EXE, "-c", "4", "-d", d, BASE + "/r/big30.bin?kbps=300"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, env=ENV)
+    try:
+        part = os.path.join(wd, "big30.bin.ulpart")
+        end = time.time() + 15
+        while not os.path.exists(part) and time.time() < end:
+            time.sleep(0.2)
+        finished = ["keep.txt", "film.mp4", os.path.join("Video", "film.f-video.mp4")]
+        gone = [os.path.join(oskit.WORK_DIR, n) for n in ("gone.mp4.ulpart", "gone.mp4.ulstate", "clip.f-video.mp4",
+                "show 1.5.ulhls/000001.seg", "show 1.5.ulhls/stream.txt")]
+        gone += ["old.zip.ulpart", "old.zip.ulstate", "older.ulhls/000000.seg", os.path.join("Video", oskit.WORK_DIR, "x.ts")]
+        for n in finished + gone:
+            f = os.path.join(d, n)
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "wb") as h:
+                h.write(b"x" * 3000)
+
+        def clean(answer):
+            r = subprocess.run([EXE, "--clean", "-d", d], input=answer, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env=ENV, timeout=30)
+            return r.returncode, r.stdout.decode("utf-8", "replace")
+        for answer in (b"", b"n\n", b"y\n"):
+            rc, out = clean(answer)
+            check(rc == 0, "exit %d\n%s" % (rc, out))
+            for n in ("gone", "clip", "show 1.5", "old", "older", "x"):
+                check("\n  %s  (" % n in out.replace("\r", ""), "%s is not named:\n%s" % (n, out))
+            check("big30" not in out and "keep" not in out and "film" not in out, out)
+            left = [n for n in gone if os.path.exists(os.path.join(d, n))]
+            check(left == ([] if answer.startswith(b"y") else gone), "answer %r, still there: %s" % (answer, left))
+        check(all(os.path.exists(os.path.join(d, n)) for n in finished), "a finished file is gone: %s" % os.listdir(d))
+        check(os.path.exists(part) and p.poll() is None, "the running download was disturbed")
+        check(not os.path.exists(os.path.join(d, "Video", oskit.WORK_DIR)), "an empty folder is left")
+        rc, out = clean(b"y\n")
+        check(rc == 0 and "Nothing to clean up" in out, "exit %d\n%s" % (rc, out))
+        check(p.wait(120) == 0, "the running download failed")
+        same(os.path.join(d, "big30.bin"), F30)
+        check(not os.path.exists(wd), "an empty folder is left")
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def ctrlc_helper():
+    """Windows needs a small program to send a Ctrl+C; None = it cannot be built"""
     helper = os.path.join(WORK, "sendctrlc.exe")
-    if shutil.which("gcc") is None:
+    if oskit.WIN and not os.path.exists(helper):
+        if not oskit.compiler():
+            return None
+        oskit.build_tool("sendctrlc", helper)
+    return helper
+
+
+@test
+def ctrl_c_pause_and_resume():
+    helper = ctrlc_helper()
+    if not helper:
         return "skipped (no gcc)"
-    subprocess.run(["gcc", "-O2", os.path.join(HERE, "tools", "sendctrlc.c"), "-o", helper], check=True)
     d = outdir("ctrlc")
-    p = subprocess.Popen([EXE, "-c", "4", "-d", d, BASE + "/r/big30.bin?kbps=1500"],
-                         creationflags=subprocess.CREATE_NEW_CONSOLE, env=ENV)
+    p = oskit.popen_console([EXE, "-c", "4", "-d", d, BASE + "/r/big30.bin?kbps=1500"], env=ENV)
     time.sleep(3)
-    subprocess.run([helper, str(p.pid)])
+    oskit.ctrl_c(p, helper)
     try:
         rc = p.wait(15)
     except subprocess.TimeoutExpired:
         p.kill()
         raise Fail("did not stop within 15 s of Ctrl+C")
     check(rc == 2, "paused download should exit with 2, got %d" % rc)
-    check(os.path.exists(os.path.join(d, "big30.bin.ulstate")), "no state saved on pause")
+    check(os.path.exists(oskit.work(os.path.join(d, "big30.bin")) + ".ulstate"), "no state saved on pause")
     rc, out, _ = run(["-c", "4", "-d", d, BASE + "/r/big30.bin"])
     check(rc == 0, "exit %d\n%s" % (rc, out))
     same(os.path.join(d, "big30.bin"), F30)
@@ -383,7 +543,7 @@ def queue_with_one_failure():
 @test
 def sites_that_refuse_browser_names():
     """A site that turns away programs calling themselves a browser (429 or 403) is asked once more under
-    Open Download Manager's own name - unless the user chose the name."""
+    Open Download Accelerator's own name - unless the user chose the name."""
     d = outdir("ownname")
     for code in ("429", "403"):
         clear_log()
@@ -391,7 +551,7 @@ def sites_that_refuse_browser_names():
         check(rc == 0, "%s: exit %d\n%s" % (code, rc, out))
         same(os.path.join(d, code + ".bin"), F3)
         names = [r["ua"] for r in requests_log()]
-        check("Mozilla" in names[0] and names[1:] and all(n.startswith("OpenDownloadManager/") for n in names[1:]),
+        check("Mozilla" in names[0] and names[1:] and all(n.startswith("OpenDownloadAccelerator/") for n in names[1:]),
               "names used: %r" % names)
     clear_log()
     rc, out, _ = run(["-d", d, "-o", "own.bin", "-U", "Mozilla-like/1", BASE + "/nobrowser/three.bin?code=403"])
@@ -463,10 +623,10 @@ def already_downloaded_checks_the_version():
 
 @test
 def http_trace_hides_secrets():
-    """ODM_HTTP_TRACE logs the exchange but never cookie/authorization values."""
+    """ODA_HTTP_TRACE logs the exchange but never cookie/authorization values."""
     d = outdir("trace")
     log = os.path.join(WORK, "http-trace.txt")
-    env = dict(ENV, ODM_HTTP_TRACE=log)
+    env = dict(ENV, ODA_HTTP_TRACE=log)
     p = subprocess.run([EXE, "-d", d, "-b", "sid=TOPSECRET", "-H", "Authorization: Bearer ALSOSECRET",
                         BASE + "/r/three.bin"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=60)
     check(p.returncode == 0, "exit %d" % p.returncode)
@@ -482,7 +642,7 @@ def long_and_unicode_paths():
     check(len(d) > 260, "path not long enough for the test")
     rc, out, _ = run(["-c", "4", "-d", d, BASE + "/r/three.bin"])
     check(rc == 0, "exit %d\n%s" % (rc, out))
-    same("\\\\?\\" + os.path.join(d, "three.bin"), F3)
+    same(oskit.long_path(os.path.join(d, "three.bin")), F3)
 
 
 @test
@@ -540,7 +700,7 @@ def hls_names_and_cleanup():
     rc, out, _ = run(["-d", d, BASE + "/r/clip.mp4.m3u8"])
     check(rc == 0, "exit %d\n%s" % (rc, out))
     same(os.path.join(d, "clip.ts"), expected)
-    check(not os.path.exists(os.path.join(d, "clip.ulhls")),
+    check(os.listdir(d) == ["clip.ts"],
           "the segment cache folder was left behind: %s" % os.listdir(d))
     first = sha(os.path.join(d, "clip.ts"))
     with open(os.path.join(FIX, "cseg0.ts"), "wb") as f:      # the stream changed meanwhile
@@ -550,8 +710,24 @@ def hls_names_and_cleanup():
     check(sha(os.path.join(d, "clip.ts")) == first, "the first download was overwritten")
     check(os.path.exists(os.path.join(d, "clip (1).ts")),
           "the second run should be 'clip (1).ts': %s" % os.listdir(d))
-    bad = [f for f in os.listdir(d) if f.endswith(".ulhls") or ".mp4." in f]
+    bad = [f for f in os.listdir(d) if f == oskit.WORK_DIR or f.endswith(".ulhls") or ".mp4." in f]
     check(not bad, "leftovers / double extensions: %s" % bad)
+
+
+@test
+def hls_output_name():
+    """-o names a stream too; its type still comes from what the stream holds."""
+    for n in range(2):
+        with open(os.path.join(FIX, "named%d.seg" % n), "wb") as f:
+            f.write(b"G" * 188 * 50)
+    with open(os.path.join(FIX, "named.m3u8"), "w") as f:
+        f.write("#EXTM3U\n#EXT-X-TARGETDURATION:6\n" + "".join("#EXTINF:6,\nnamed%d.seg\n" % n for n in range(2)) +
+                "#EXT-X-ENDLIST\n")
+    d = outdir("hlsname")
+    for given in ("My film", "video 1.5.mp4", "x.m3u8"):
+        rc, out, _ = run(["-d", d, "-o", given, BASE + "/r/named.m3u8"])
+        check(rc == 0, "exit %d\n%s" % (rc, out))
+    check(sorted(os.listdir(d)) == ["My film.ts", "named.ts", "video 1.5.ts"], os.listdir(d))
 
 
 @test
@@ -574,7 +750,7 @@ def hls_same_name_at_the_same_time():
     with open(expected, "wb") as f:
         f.write(plain)
     d = outdir("hlsdup")
-    # two links -> two streams to Open Download Manager (different playlist URLs), same name "dup"
+    # two links -> two streams to Open Download Accelerator (different playlist URLs), same name "dup"
     a = subprocess.Popen([EXE, "-c", "1", "-d", d, BASE + "/r/dup.m3u8"], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, env=ENV)
     time.sleep(1.0)
@@ -586,7 +762,7 @@ def hls_same_name_at_the_same_time():
     check(b.returncode == 0, "second run: exit %d\n%s" % (b.returncode, out_b))
     same(os.path.join(d, "dup.ts"), expected, "first download")
     same(os.path.join(d, "dup (1).ts"), expected, "second download")
-    check(not [f for f in os.listdir(d) if f.endswith((".ulhls", ".ulpart"))], "leftovers: %s" % os.listdir(d))
+    check(not [f for f in os.listdir(d) if f == oskit.WORK_DIR or f.endswith((".ulhls", ".ulpart"))], "leftovers: %s" % os.listdir(d))
 
 
 @test
@@ -595,11 +771,11 @@ def update_check_against_github():
     the same or an older version is "latest"; a broken answer fails cleanly; a setup link
     outside the project's releases is ignored."""
     def check_update(path):
-        env = dict(ENV, ODM_UPDATE_URL=BASE + path)
+        env = dict(ENV, ODA_UPDATE_URL=BASE + path)
         p = subprocess.run([EXE, "--check-update"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=60)
         return p.returncode, p.stdout.decode("utf-8", "replace")
     rc, out = check_update("/release/9.9.9")
-    check(rc == 0 and "9.9.9 is available" in out and ("setup: " + BASE + "/r/three.bin") in out, "newer: %d\n%s" % (rc, out))
+    check(rc == 0 and "9.9.9 is available" in out and (BASE + "/r/three.bin") in out, "newer: %d\n%s" % (rc, out))
     own = subprocess.check_output([EXE, "--version"], env=ENV).decode().split()[-1]
     rc, out = check_update("/release/" + own)
     check(rc == 0 and "latest version" in out, "same: %d\n%s" % (rc, out))
@@ -624,6 +800,8 @@ def zone_of(path):
 def finished_files_get_the_attachment_check():
     """Windows' attachment check (antivirus + "from the internet" mark) runs on finished files;
     the address kept with the file has no password or query in it."""
+    if not oskit.WIN:
+        return "skipped (Windows only)"
     d = outdir("scan")
     open(os.path.join(d, "probe"), "w").close()
     try:
@@ -712,12 +890,12 @@ def disposition_parameter_names_are_exact():
 @test
 def planted_tool_in_download_folder_is_never_run():
     """A downloaded 'yt-dlp.exe' sitting in the current folder must not be executed."""
-    if shutil.which("gcc") is None:
+    if not oskit.compiler():
         return "skipped (no gcc)"
     d = outdir("planted")
-    exe = os.path.join(d, "yt-dlp.exe")
-    subprocess.run(["gcc", "-O2", os.path.join(HERE, "tools", "marker.c"), "-o", exe], check=True)
-    shutil.copy(exe, os.path.join(d, "ffmpeg.exe"))
+    exe = os.path.join(d, oskit.prog("yt-dlp"))
+    oskit.build_tool("marker", exe)
+    shutil.copy(exe, os.path.join(d, oskit.prog("ffmpeg")))
     rc, out, _ = run([BASE + "/page"], cwd=d)            # a web page -> would look for yt-dlp
     check(not os.path.exists(exe + ".ran"), "the planted yt-dlp.exe was executed!")
     check("web page" in out, "expected the 'web page' message:\n" + out)
@@ -750,17 +928,14 @@ def stale_state_after_no_range_run():
 @test
 def pause_while_connection_stalled():
     """Ctrl+C while some connections hang must stop quickly and cleanly."""
-    helper = os.path.join(WORK, "sendctrlc.exe")
-    if shutil.which("gcc") is None:
+    helper = ctrlc_helper()
+    if not helper:
         return "skipped (no gcc)"
-    if not os.path.exists(helper):
-        subprocess.run(["gcc", "-O2", os.path.join(HERE, "tools", "sendctrlc.c"), "-o", helper], check=True)
     d = outdir("stall")
-    p = subprocess.Popen([EXE, "-c", "4", "-t", "60", "-d", d, BASE + "/stall/big30.bin"],
-                         creationflags=subprocess.CREATE_NEW_CONSOLE, env=ENV)
+    p = oskit.popen_console([EXE, "-c", "4", "-t", "60", "-d", d, BASE + "/stall/big30.bin"], env=ENV)
     time.sleep(4)
     t0 = time.time()
-    subprocess.run([helper, str(p.pid)])
+    oskit.ctrl_c(p, helper)
     try:
         rc = p.wait(20)
     except subprocess.TimeoutExpired:
@@ -769,7 +944,7 @@ def pause_while_connection_stalled():
     dt = time.time() - t0
     check(rc == 2, "expected exit 2 (paused), got %d (0x%08x)" % (rc, rc & 0xFFFFFFFF))
     check(dt < 8, "pausing took %.1f s" % dt)
-    check(os.path.exists(os.path.join(d, "big30.bin.ulstate")), "no state saved")
+    check(os.path.exists(oskit.work(os.path.join(d, "big30.bin")) + ".ulstate"), "no state saved")
 
 
 @test
@@ -806,7 +981,7 @@ def server_that_goes_silent_ends_in_an_error():
     d = outdir("silent")
     rc, out, dt = run(["-c", "4", "-t", "5", "-R", "1", "-d", d, BASE + "/silent/big30.bin"], timeout=120)
     check(rc == 1 and "failed" in out, "exit %d\n%s" % (rc, out))
-    check(os.path.exists(os.path.join(d, "big30.bin.ulstate")), "no state saved")
+    check(os.path.exists(oskit.work(os.path.join(d, "big30.bin")) + ".ulstate"), "no state saved")
 
 
 @test
@@ -861,7 +1036,7 @@ def empty_input_list_is_an_error():
 
 @test
 def native_host_protocol():
-    """Talk to odm.exe the way Chrome does (4-byte length + JSON)."""
+    """Talk to oda.exe the way Chrome does (4-byte length + JSON)."""
     import struct
 
     def exchange(payloads):
@@ -881,7 +1056,7 @@ def native_host_protocol():
     check(res[0].get("ok") is True and "version" in res[0], "ping failed: %s" % res)
     check(res[1].get("ok") is False and res[2].get("ok") is False, "bad requests must be refused: %s" % res)
     check(res[3].get("ok") is False, "javascript: link must be refused: %s" % res)
-    # verify: a captured browser download is only accepted when Open Download Manager can
+    # verify: a captured browser download is only accepted when Open Download Accelerator can
     # really get the file (refusals are answered before any job is created)
     rc, res = exchange([json.dumps({"action": "download", "url": BASE + "/status/403", "verify": True}).encode(),
                         json.dumps({"action": "download", "url": BASE + "/page", "filename": "report.pdf",
@@ -900,17 +1075,28 @@ def native_host_protocol():
 
 
 @test
-def data_of_the_old_name_is_taken_over():
-    """The program was called U-loader up to 1.3.0: its data folder is copied once, never changed."""
+def data_of_an_earlier_name_is_taken_over():
+    """Called U-loader up to 1.3.0, Open Download Manager in 1.4.0: that data folder is copied once, never changed."""
+    if not oskit.WIN:
+        return "skipped (Windows only)"
+    take_over_data("U-loader", "ULOADER-LIST 1", [])
+    take_over_data("Open Download Manager", "ODM-LIST 1", ["U-loader"])      # the newest name counts
+
+
+def take_over_data(old_name, first_line, older):
     import struct
-    appdata = os.path.join(WORK, "appdata")
-    old, new = os.path.join(appdata, "U-loader"), os.path.join(appdata, "Open Download Manager")
-    files = {"settings.txt": b"# U-loader window settings\ndir=D:\\x\n", "downloads.txt": b"ULOADER-LIST 1\n" * 5000}
+    appdata = os.path.join(WORK, "appdata " + old_name)
+    old, new = os.path.join(appdata, old_name), os.path.join(appdata, "Open Download Accelerator")
+    files = {"settings.txt": b"# window settings\ndir=D:\\x\n", "downloads.txt": first_line.encode() * 5000}
+    for name in older:
+        os.makedirs(os.path.join(appdata, name))
+        with open(os.path.join(appdata, name, "older.txt"), "w") as f:
+            f.write(name)
     os.makedirs(os.path.join(old, "a folder"))
     for n, data in files.items():
         with open(os.path.join(old, n), "wb") as f:
             f.write(data)
-    env = {k: v for k, v in ENV.items() if k not in ("ODM_DATA", "ULOADER_DATA")}
+    env = {k: v for k, v in ENV.items() if k not in ("ODA_DATA", "ODM_DATA", "ULOADER_DATA")}
     env["APPDATA"] = appdata
     msg = b'{"action":"ping"}'
 
@@ -926,7 +1112,8 @@ def data_of_the_old_name_is_taken_over():
             check(open(os.path.join(folder, n), "rb").read() == data, "%s differs in %s" % (n, folder))
     check(os.path.exists(os.path.join(new, "browser.txt")), "the new folder is not used")
     check(sorted(os.listdir(old)) == ["a folder", "downloads.txt", "settings.txt"], "old folder changed: %s" % os.listdir(old))
-    check(sorted(os.listdir(appdata)) == ["Open Download Manager", "U-loader"], "left over: %s" % os.listdir(appdata))
+    check(sorted(os.listdir(new)) == ["browser.txt", "downloads.txt", "settings.txt"], "new folder: %s" % os.listdir(new))
+    check(sorted(os.listdir(appdata)) == sorted(["Open Download Accelerator", old_name] + older), "left over: %s" % os.listdir(appdata))
     # only once: what is deleted in the new folder does not come back
     os.remove(os.path.join(new, "downloads.txt"))
     p, data = ping()
@@ -936,7 +1123,7 @@ def data_of_the_old_name_is_taken_over():
 
 # ----------------------------------------------------------------------
 def main():
-    print("Open Download Manager tests: %s (run as a private copy)\nwork dir: %s\n" % (EXE_UNDER_TEST, WORK))
+    print("Open Download Accelerator tests: %s (run as a private copy)\nwork dir: %s\n" % (EXE_UNDER_TEST, WORK))
     passed = failed = skipped = 0
     for fn in TESTS:
         if ONLY and ONLY not in fn.__name__:

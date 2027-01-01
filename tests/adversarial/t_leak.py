@@ -1,7 +1,5 @@
 """Resource-leak test: a 200-entry -i queue; samples handle count / private bytes / threads.
 python -I t_leak.py [count]"""
-import ctypes
-import ctypes.wintypes as wt
 import os
 import subprocess
 import sys
@@ -9,43 +7,6 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *  # noqa
-
-k32 = ctypes.windll.kernel32
-
-
-def stats(pid):
-    class PMC(ctypes.Structure):
-        _fields_ = [("cb", wt.DWORD), ("PageFaultCount", wt.DWORD)] + \
-                   [(n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                                                   "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                                                   "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
-    h = k32.OpenProcess(0x1000 | 0x0400 | 0x0010, False, pid)
-    if not h:
-        return None
-    hc = wt.DWORD()
-    k32.GetProcessHandleCount(h, ctypes.byref(hc))
-    c = PMC()
-    c.cb = ctypes.sizeof(c)
-    ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(c), c.cb)
-    k32.CloseHandle(h)
-    # thread count via toolhelp
-    TH32CS_SNAPTHREAD = 4
-
-    class TE(ctypes.Structure):
-        _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ThreadID", wt.DWORD),
-                    ("th32OwnerProcessID", wt.DWORD), ("tpBasePri", ctypes.c_long), ("tpDeltaPri", ctypes.c_long),
-                    ("dwFlags", wt.DWORD)]
-    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
-    te = TE()
-    te.dwSize = ctypes.sizeof(te)
-    n = 0
-    ok = k32.Thread32First(snap, ctypes.byref(te))
-    while ok:
-        if te.th32OwnerProcessID == pid:
-            n += 1
-        ok = k32.Thread32Next(snap, ctypes.byref(te))
-    k32.CloseHandle(snap)
-    return hc.value, c.PagefileUsage // 1024, n
 
 
 def main():
@@ -73,7 +34,7 @@ def main():
     samples = []
     t0 = time.time()
     while p.poll() is None and time.time() - t0 < 600:
-        st = stats(p.pid)
+        st = oskit.proc_stats(p.pid)
         if st:
             samples.append((round(time.time() - t0, 1),) + st)
         time.sleep(0.5)

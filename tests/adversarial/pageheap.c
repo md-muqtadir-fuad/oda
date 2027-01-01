@@ -1,11 +1,11 @@
 /* Poor man's page heap for MinGW (test helper, no admin rights needed).
-   Wraps malloc/calloc/realloc/free of Open Download Manager's own objects:
+   Wraps malloc/calloc/realloc/free of Open Download Accelerator's own objects:
      - every block gets its own VirtualAlloc region, right-aligned against a
        PAGE_NOACCESS guard page (catches heap overruns),
      - free() decommits the block but keeps the address range reserved, so any
        later use of a dangling pointer faults immediately (catches use-after-free).
    Build:
-     gcc -O0 -g -std=gnu11 ../../review-v1/src/*.c pageheap.c -o odm_pageheap.exe -static \
+     gcc -O0 -g -std=gnu11 ../../review-v1/src/*.c pageheap.c -o oda_pageheap.exe -static \
        -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -lwinhttp -lbcrypt -lshell32 -lole32 */
 #include <windows.h>
 #include <string.h>
@@ -50,7 +50,7 @@ void __wrap_free(void *p)
 }
 
 /* On a crash, append the faulting PC and a raw stack walk to %PAGEHEAP_LOG%
-   (resolve with: addr2line -f -e odm_pageheap.exe <addr>...) */
+   (resolve with: addr2line -f -e oda_pageheap.exe <addr>...) */
 static LONG WINAPI ph_veh(PEXCEPTION_POINTERS ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode;

@@ -1,9 +1,12 @@
 /*
- * Open Download Manager - helpers: memory, strings, UTF-8, JSON, cookies, files,
- * console and child processes.
+ * Open Download Accelerator - helpers: memory, strings, UTF-8, JSON, cookies, files,
+ * console and child processes. The parts inside #ifdef _WIN32 have their Linux
+ * counterparts in posix/os.c.
  */
-#include "odm.h"
+#include "oda.h"
+#ifdef _WIN32
 #include <shlobj.h>
+#endif
 #include <bcrypt.h>
 #include <time.h>
 
@@ -16,7 +19,7 @@ static int g_progress_open = 0;
 /* ------------------------------------------------------------------ */
 /* memory                                                              */
 /* ------------------------------------------------------------------ */
-static void die_oom(void) { fputs("out of memory\n", stderr); ExitProcess(3); }
+static void die_oom(void) { fputs("out of memory\n", stderr); _exit(3); }
 
 void *xmalloc(size_t n)            { void *p = malloc(n ? n : 1); if (!p) die_oom(); return p; }
 void *xcalloc(size_t a, size_t b)  { void *p = calloc(a ? a : 1, b ? b : 1); if (!p) die_oom(); return p; }
@@ -48,6 +51,7 @@ char *xasprintf(const char *fmt, ...)
 /* ------------------------------------------------------------------ */
 /* UTF-8 <-> UTF-16                                                    */
 /* ------------------------------------------------------------------ */
+#ifdef _WIN32
 wchar_t *u8_to_w(const char *s)
 {
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
@@ -95,6 +99,8 @@ wchar_t *wpath(const char *p)
     free(full);
     return r;
 }
+
+#endif
 
 /* Strict UTF-8: no overlong forms, no UTF-16 surrogates, nothing above U+10FFFF. */
 int utf8_valid(const unsigned char *s, size_t n)
@@ -258,6 +264,7 @@ double now_sec(void)
     return (double)c.QuadPart / (double)freq;
 }
 
+#ifdef _WIN32
 const char *win_errstr(DWORD code, char *buf, size_t len)
 {
     wchar_t w[512];
@@ -276,6 +283,8 @@ const char *win_errstr(DWORD code, char *buf, size_t len)
     free(u);
     return buf;
 }
+
+#endif
 
 /* ------------------------------------------------------------------ */
 /* JSON                                                                */
@@ -857,9 +866,10 @@ const char *ext_for_content_type(const char *ct)
 }
 
 /* ------------------------------------------------------------------ */
-/* Open Download Manager's data folder and the browser extension's "I was here"      */
+/* Open Download Accelerator's data folder and the browser extension's "I was here"      */
 /* ------------------------------------------------------------------ */
 
+#ifdef _WIN32
 /* Copy the files (not the sub-folders) of `from` into a new folder `to`:
    all of them or, on any error, nothing. The copy gets its name last, so a
    second process starting at the same moment never sees half of it. */
@@ -905,35 +915,43 @@ static int copy_files_once(const char *from, const char *to)
     return ok || dir_exists(to) ? 0 : -1;       /* another process may have been first */
 }
 
-char *odm_data_dir(void)
+char *oda_data_dir(void)
 {
     wchar_t buf[MAX_PATH * 2];
-    DWORD n = GetEnvironmentVariableW(L"ODM_DATA", buf, MAX_PATH * 2);   /* tests / portable use */
+    DWORD n = GetEnvironmentVariableW(L"ODA_DATA", buf, MAX_PATH * 2);   /* tests / portable use */
+    if (!n) n = GetEnvironmentVariableW(L"ODM_DATA", buf, MAX_PATH * 2);          /* its earlier names */
     if (!n) n = GetEnvironmentVariableW(L"ULOADER_DATA", buf, MAX_PATH * 2);
     if (n && n < MAX_PATH * 2) return w_to_u8(buf);
     n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH * 2);
     if (n && n < MAX_PATH * 2) {
-        char *a = w_to_u8(buf), *d = path_join(a, "Open Download Manager"), *old = path_join(a, OLD_NAME);
-        free(a);
-        /* settings and downloads of the time it was called U-loader: work on a
+        /* settings and downloads from before the program got this name: work on a
            copy, theirs stay. If that fails, use them where they are. */
-        if (!dir_exists(d) && dir_exists(old) && copy_files_once(old, d) != 0) {
-            free(d);
-            return old;
+        static const char *const OLD[] = { OLD_NAMES };
+        char *a = w_to_u8(buf), *d = path_join(a, UL_NAME);
+        for (size_t i = 0; i < sizeof OLD / sizeof *OLD && !dir_exists(d); i++) {
+            char *old = path_join(a, OLD[i]);
+            if (dir_exists(old) && copy_files_once(old, d) != 0) {
+                free(a);
+                free(d);
+                return old;
+            }
+            free(old);
         }
-        free(old);
+        free(a);
         return d;
     }
-    char *e = exe_dir(), *d = path_join(e, "ODM-data");
+    char *e = exe_dir(), *d = path_join(e, "ODA-data");
     free(e);
     return d;
 }
+
+#endif
 
 /* The native host writes this when the extension talks to it, so the
    window knows the extension has been added (#13). */
 void browser_mark_connected(void)
 {
-    char *dir = odm_data_dir(), *p = path_join(dir, "browser.txt");
+    char *dir = oda_data_dir(), *p = path_join(dir, "browser.txt");
     dir_create(dir);
     FILE *f = fopen_u8(p, "wb");
     if (f) { fprintf(f, "extension=connected\nlast=%lld\n", (long long)time(NULL)); fclose(f); }
@@ -943,7 +961,7 @@ void browser_mark_connected(void)
 
 int browser_connected(void)
 {
-    char *dir = odm_data_dir(), *p = path_join(dir, "browser.txt");
+    char *dir = oda_data_dir(), *p = path_join(dir, "browser.txt");
     int r = file_exists(p);
     free(p);
     free(dir);
@@ -1080,7 +1098,7 @@ char *path_join(const char *dir, const char *name)
     if (!dir || !*dir) return xstrdup(name);
     size_t n = strlen(dir);
     int sep = dir[n - 1] == '\\' || dir[n - 1] == '/';
-    return xasprintf("%s%s%s", dir, sep ? "" : "\\", name);
+    return xasprintf("%s%s%s", dir, sep ? "" : UL_SEP, name);
 }
 
 const char *path_basename(const char *p)
@@ -1112,6 +1130,7 @@ char *path_dirname(const char *p)
     return xstrndup(p, n);
 }
 
+#ifdef _WIN32
 int file_exists(const char *p)
 {
     wchar_t *w = wpath(p);
@@ -1128,6 +1147,17 @@ int dir_exists(const char *p)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+int64_t file_disk_size(const char *p)
+{
+    wchar_t *w = wpath(p);
+    DWORD hi = 0;
+    SetLastError(0);
+    DWORD lo = GetCompressedFileSizeW(w, &hi);
+    int bad = lo == INVALID_FILE_SIZE && GetLastError() != 0;
+    free(w);
+    return bad ? file_size(p) : (int64_t)hi << 32 | lo;
+}
+
 int64_t file_size(const char *p)
 {
     WIN32_FILE_ATTRIBUTE_DATA d;
@@ -1137,6 +1167,8 @@ int64_t file_size(const char *p)
     if (!ok || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return -1;
     return ((int64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow;
 }
+
+#endif
 
 int file_sha256(const char *p, char hex[65])
 {
@@ -1170,6 +1202,7 @@ done:
     return rc;
 }
 
+#ifdef _WIN32
 /* The address Windows may remember with the file ("Zone.Identifier"):
    without user name, password, query and fragment - they can hold secrets. */
 static wchar_t *scan_source(const char *url)
@@ -1190,7 +1223,7 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
 {
     static const GUID clsid = { 0x4125dd96, 0xe03a, 0x4103, { 0x8f, 0x70, 0xe0, 0x59, 0x7d, 0x80, 0x3b, 0x9c } };
     static const GUID iid   = { 0x73db1241, 0x1e85, 0x4581, { 0x8e, 0x4f, 0xa8, 0x1e, 0x1d, 0x0f, 0x8c, 0x57 } };
-    /* Open Download Manager's own ID for this check */
+    /* Open Download Accelerator's own ID for this check */
     static const GUID self  = { 0x9d0c6a41, 0x52b7, 0x4e0e, { 0x9a, 0x3b, 0x61, 0xf4, 0x0c, 0x7e, 0x2d, 0x85 } };
     err[0] = 0;
     if (!file_exists(path)) return 0;
@@ -1228,7 +1261,7 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
 }
 
 /* Which version of the server's file a finished download is, kept in a
-   hidden NTFS stream "<file>:odm.meta". The file's dates stay the
+   hidden NTFS stream "<file>:oda.meta". The file's dates stay the
    time it was downloaded, and its contents are untouched. (On FAT/exFAT
    drives there are no streams; then nothing is recorded.) */
 static wchar_t *meta_stream_path(const char *p, const char *stream)
@@ -1242,7 +1275,7 @@ static wchar_t *meta_stream_path(const char *p, const char *stream)
 void file_meta_write(const char *p, const char *etag, const char *lastmod)
 {
     if ((!etag || !*etag) && (!lastmod || !*lastmod)) return;
-    wchar_t *w = meta_stream_path(p, "odm.meta");
+    wchar_t *w = meta_stream_path(p, "oda.meta");
     HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     free(w);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -1257,11 +1290,12 @@ void file_meta_write(const char *p, const char *etag, const char *lastmod)
 /* 1 = same version as the server reports, 0 = a different one, -1 = cannot tell */
 int file_meta_matches(const char *p, const char *etag, const char *lastmod)
 {
-    wchar_t *w = meta_stream_path(p, "odm.meta");
+    wchar_t *w = meta_stream_path(p, "oda.meta");
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     free(w);
-    if (h == INVALID_HANDLE_VALUE) {
-        w = meta_stream_path(p, OLD_META_STREAM);
+    static const char *const OLD[] = { OLD_META_STREAMS };
+    for (size_t i = 0; i < sizeof OLD / sizeof *OLD && h == INVALID_HANDLE_VALUE; i++) {
+        w = meta_stream_path(p, OLD[i]);
         h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         free(w);
     }
@@ -1321,6 +1355,7 @@ int dir_create(const char *p)
     }
     if (start > len) start = len;
     int rc = 0;
+    DWORD why = 0;
     for (size_t i = start; i <= len && rc == 0; i++) {
         if (i == len || full[i] == L'\\' || full[i] == L'/') {
             wchar_t save = full[i];
@@ -1330,6 +1365,7 @@ int dir_create(const char *p)
             free(u);
             if (!CreateDirectoryW(wp, NULL)) {
                 DWORD e = GetLastError();
+                if (e != ERROR_ALREADY_EXISTS && (!why || e != ERROR_PATH_NOT_FOUND)) why = e;
                 if (e != ERROR_ALREADY_EXISTS && e != ERROR_ACCESS_DENIED) rc = -1;
             }
             free(wp);
@@ -1337,7 +1373,9 @@ int dir_create(const char *p)
         }
     }
     free(full);
-    return dir_exists(p) ? 0 : -1;
+    if (dir_exists(p)) return 0;
+    SetLastError(why);
+    return -1;
 }
 
 int dir_remove(const char *p)
@@ -1357,6 +1395,8 @@ FILE *fopen_u8(const char *p, const char *mode)
     return f;
 }
 
+#endif
+
 char *read_file(const char *p, size_t *len)
 {
     FILE *f = fopen_u8(p, "rb");
@@ -1370,6 +1410,186 @@ char *read_file(const char *p, size_t *len)
     return sb_steal(&b);
 }
 
+/* ------------------------------------------------------------------ */
+/* unfinished data                                                     */
+/* ------------------------------------------------------------------ */
+static int in_work_dir(const char *path)
+{
+    char *d = path_dirname(path);
+    int r = _stricmp(path_basename(d), WORK_DIR) == 0;
+    free(d);
+    return r;
+}
+
+static int begun_at(const char *base)
+{
+    static const char *const sfx[] = { ".ulpart", ".ulstate", ".ulhls" };
+    for (size_t i = 0; i < sizeof sfx / sizeof *sfx; i++) {
+        char *p = xasprintf("%s%s", base, sfx[i]);
+        int e = file_exists(p) || dir_exists(p);
+        free(p);
+        if (e) return 1;
+    }
+    return 0;
+}
+
+char *work_base(const char *path)
+{
+    if (in_work_dir(path)) return xstrdup(path);
+    char *d = path_dirname(path), *wd = path_join(d, WORK_DIR), *w = path_join(wd, path_basename(path));
+    free(d);
+    free(wd);
+    /* up to version 1.4.0 it was next to the file: such a download goes on there */
+    if (!begun_at(w) && begun_at(path)) { free(w); w = xstrdup(path); }
+    return w;
+}
+
+int work_make(const char *base)
+{
+    char *d = path_dirname(base);
+    int fresh = !dir_exists(d), rc = dir_create(d);
+#ifdef _WIN32
+    if (rc == 0 && fresh && in_work_dir(base)) {
+        wchar_t *w = wpath(d);
+        SetFileAttributesW(w, FILE_ATTRIBUTE_HIDDEN);
+        free(w);
+    }
+#endif
+    (void)fresh;
+    free(d);
+    return rc;
+}
+
+void work_tidy(const char *path)
+{
+    char *d = path_dirname(path), *w = in_work_dir(path) ? xstrdup(d) : path_join(d, WORK_DIR);
+    if (dir_exists(w)) dir_remove(w);            /* only ever succeeds when it is empty */
+    free(d);
+    free(w);
+}
+
+char *work_outside(const char *path)
+{
+    if (!in_work_dir(path)) return xstrdup(path);
+    char *w = path_dirname(path), *d = path_dirname(w), *r = path_join(d, path_basename(path));
+    free(w);
+    free(d);
+    return r;
+}
+
+char *work_stem(const char *name)
+{
+    static const char *const END[] = { ".ulhls", ".ulpart", ".ulstate.tmp", ".ulstate" };
+    static const char *const TRACK[] = { ".f-video", ".f-audio", ".video", ".audio" };
+    char *s = xstrdup(name);
+    size_t n = strlen(s);
+    int ext = 1;                                       /* a segment folder's name has no extension */
+    for (size_t i = 0; i < sizeof END / sizeof *END; i++)
+        if (n > strlen(END[i]) && str_iends(s, END[i])) { s[n - strlen(END[i])] = 0; ext = i != 0; break; }
+    if (ext) s[path_ext(s) - s] = 0;
+    n = strlen(s);
+    for (size_t i = 0; i < sizeof TRACK / sizeof *TRACK; i++)
+        if (n > strlen(TRACK[i]) && str_iends(s, TRACK[i])) { s[n - strlen(TRACK[i])] = 0; break; }
+    return s;
+}
+
+/* calls fn(arg, folder, name, is_dir) for everything in `dir` */
+static void each_entry(const char *dir, void (*fn)(void *, const char *, const char *, int), void *arg)
+{
+    char *pat = path_join(dir, "*");
+    wchar_t *w = wpath(pat);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(w, &fd);
+    free(w);
+    free(pat);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        char *n = w_to_u8(fd.cFileName);
+        if (strcmp(n, ".") && strcmp(n, "..")) fn(arg, dir, n, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+        free(n);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static void add_size(void *arg, const char *dir, const char *name, int is_dir)
+{
+    char *p = path_join(dir, name);
+    int64_t n = is_dir ? 0 : file_disk_size(p);
+    if (n > 0) *(int64_t *)arg += n;
+    free(p);
+}
+
+static void delete_entry(void *arg, const char *dir, const char *name, int is_dir)
+{
+    (void)arg;
+    char *p = path_join(dir, name);
+    if (!is_dir) file_delete(p);
+    free(p);
+}
+
+/* held open by a running download (also one of another process) */
+static int held_open(const char *p)
+{
+    wchar_t *w = wpath(p);
+    HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    int r = h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    free(w);
+    return r;
+}
+
+typedef struct { work_item *v; int n, old; } work_found;
+
+static void add_work(void *arg, const char *dir, const char *name, int is_dir)
+{
+    work_found *f = arg;
+    int part = str_iends(name, ".ulpart"), state = str_iends(name, ".ulstate") || str_iends(name, ".ulstate.tmp");
+    if (is_dir ? !str_iends(name, ".ulhls") : f->old && !part && !state) return;
+    if (f->n % 32 == 0) f->v = xrealloc(f->v, sizeof *f->v * (size_t)(f->n + 32));
+    work_item *w = &f->v[f->n++];
+    memset(w, 0, sizeof *w);
+    w->path = path_join(dir, name);
+    w->stem = work_stem(name);
+    w->is_dir = is_dir;
+    if (is_dir) {
+        each_entry(w->path, add_size, &w->size);
+        char *lock = path_join(w->path, ".lock");
+        w->busy = held_open(lock);
+        free(lock);
+    } else {
+        w->size = file_disk_size(w->path);
+        w->busy = !state && held_open(w->path);
+    }
+}
+
+int work_list(const char *dir, work_item **v, int n)
+{
+    work_found f = { *v, n, 0 };
+    char *wd = path_join(dir, WORK_DIR);
+    each_entry(wd, add_work, &f);
+    free(wd);
+    f.old = 1;                                   /* version 1.4.0 and older: next to the finished files */
+    each_entry(dir, add_work, &f);
+    for (int i = n; i < f.n; i++)                /* picture done, sound still coming: both are needed */
+        for (int k = n; k < f.n && f.v[i].busy == 1; k++)
+            if (!f.v[k].busy && _stricmp(f.v[i].stem, f.v[k].stem) == 0) f.v[k].busy = 2;
+    *v = f.v;
+    return f.n;
+}
+
+int work_remove(const work_item *w)
+{
+    if (!w->is_dir) return file_delete(w->path);
+    each_entry(w->path, delete_entry, NULL);
+    return dir_remove(w->path);
+}
+
+void work_list_free(work_item *v, int n)
+{
+    for (int i = 0; i < n; i++) { free(v[i].path); free(v[i].stem); }
+    free(v);
+}
+
 /* "name.ext" -> "name (1).ext", "name (2).ext", ... (first one not taken) */
 char *unique_path(const char *path)
 {
@@ -1377,11 +1597,9 @@ char *unique_path(const char *path)
     const char *ext = path_ext(path);
     for (int i = 1; i < 100000; i++) {
         char *c = xasprintf("%s (%d)%s", stem, i, ext);
-        char *part = xasprintf("%s.ulpart", c);
-        char *st = xasprintf("%s.ulstate", c);
-        int taken = file_exists(c) || file_exists(part) || file_exists(st);
-        free(part);
-        free(st);
+        char *w = work_base(c);
+        int taken = file_exists(c) || begun_at(w);
+        free(w);
         if (!taken) { free(stem); return c; }
         free(c);
     }
@@ -1389,6 +1607,7 @@ char *unique_path(const char *path)
     return xstrdup(path);
 }
 
+#ifdef _WIN32
 int64_t disk_free(const char *path)
 {
     char *dir = path_dirname(path);
@@ -1439,7 +1658,7 @@ char *downloads_dir(void)
     return r;
 }
 
-/* Helper programs (yt-dlp, ffmpeg) are taken ONLY from Open Download Manager's own folder
+/* Helper programs (yt-dlp, ffmpeg) are taken ONLY from Open Download Accelerator's own folder
    or from absolute folders listed in PATH - never from the current folder,
    which is often the download folder (a downloaded "yt-dlp.exe" there must
    never be executed). */
@@ -1497,6 +1716,10 @@ static char *registry_path(void)
     return all.len ? sb_steal(&all) : (sb_free(&all), NULL);
 }
 
+char *tools_dir(void) { return exe_dir(); }
+const char *ytdlp_asset(void) { return "yt-dlp.exe"; }
+int make_executable(const char *p) { (void)p; return 0; }
+
 char *find_tool(const char *name)
 {
     char *d = exe_dir();
@@ -1524,6 +1747,8 @@ char *find_tool(const char *name)
     return found;
 }
 
+#endif
+
 /* ------------------------------------------------------------------ */
 /* processes                                                           */
 /* ------------------------------------------------------------------ */
@@ -1548,6 +1773,7 @@ void cmd_append_arg(sbuf *b, const char *a)
     sb_putc(b, '"');
 }
 
+#ifdef _WIN32
 /* Run a program, collect its stdout+stderr, and stop it if the task is
    paused. The child runs in a job object, so stopping it also stops
    everything it started (yt-dlp's onefile build runs itself again as a
@@ -1640,20 +1866,38 @@ int run_process(const char *cmdline, char **captured, const ul_task *t)
     return killed ? RUN_FAILED : (int)code;
 }
 
+#endif
+
 /* ffmpeg reads "file:" paths literally: a name starting with "-" can never
    be mistaken for an option */
 static char *ffmpeg_path(const char *p) { return xasprintf("file:%s", p); }
 
-static int run_ffmpeg(const char *ff, const char **args, size_t nargs, const char *out, const ul_task *t)
+/* writes to `tmp` (the last argument); the result gets its real name, `out`, when it is complete */
+static int run_ffmpeg(const char *ff, const char **args, size_t nargs, const char *tmp, const char *out, const ul_task *t)
 {
+    work_make(tmp);
     sbuf c = { 0 };
     cmd_append_arg(&c, ff);
     for (size_t i = 0; i < nargs; i++) cmd_append_arg(&c, args[i]);
+    /* "Clean up" (maybe in another process) must see that its input is in use */
+    HANDLE in[2] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
+    for (size_t i = 0, k = 0; i + 1 < nargs && k < 2; i++) {
+        if (strcmp(args[i], "-i") != 0) continue;
+        wchar_t *w = wpath(args[i + 1] + 5);                /* without the "file:" */
+        in[k++] = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        free(w);
+    }
     char *log = NULL;
     int r = run_process(c.s, &log, t);
+    for (int k = 0; k < 2; k++) if (in[k] != INVALID_HANDLE_VALUE) CloseHandle(in[k]);
     sb_free(&c);
+    if (r == 0 && strcmp(tmp, out) != 0 && file_rename(tmp, out) != 0) {
+        char e[200];
+        tlog((ul_task *)t, LOG_ERR, "cannot save %s: %s", out, win_errstr(GetLastError(), e, sizeof e));
+        r = 1;
+    }
     if (r != 0) {
-        file_delete(out);
+        file_delete(tmp);
         if (log && *log && r != RUN_FAILED) {
             char *last = str_trim(log);
             char *nl = strrchr(last, '\n');
@@ -1666,21 +1910,21 @@ static int run_ffmpeg(const char *ff, const char **args, size_t nargs, const cha
 
 int ffmpeg_merge(const char *ff, const char *video, const char *audio, const char *out, const ul_task *t)
 {
-    char *v = ffmpeg_path(video), *a = ffmpeg_path(audio), *o = ffmpeg_path(out);
+    char *tmp = work_base(out), *v = ffmpeg_path(video), *a = ffmpeg_path(audio), *o = ffmpeg_path(tmp);
     const char *args[] = { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", v, "-i", a,
                            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", o };
-    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, out, t);
-    free(v); free(a); free(o);
+    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, tmp, out, t);
+    free(v); free(a); free(o); free(tmp);
     return r;
 }
 
 int ffmpeg_remux(const char *ff, const char *in, const char *out, const ul_task *t)
 {
-    char *i = ffmpeg_path(in), *o = ffmpeg_path(out);
+    char *tmp = work_base(out), *i = ffmpeg_path(in), *o = ffmpeg_path(tmp);
     const char *args[] = { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", i,
                            "-map", "0:v?", "-map", "0:a?", "-c", "copy", o };
-    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, out, t);
-    free(i); free(o);
+    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, tmp, out, t);
+    free(i); free(o); free(tmp);
     return r;
 }
 
@@ -1712,6 +1956,7 @@ void headers_free(ul_headers *h)
 /* ------------------------------------------------------------------ */
 /* console                                                             */
 /* ------------------------------------------------------------------ */
+#ifdef _WIN32
 void con_init(void)
 {
     SetConsoleOutputCP(CP_UTF8);
@@ -1732,6 +1977,8 @@ int con_width(void)
     }
     return 80;
 }
+
+#endif
 
 static int utf8_columns(const char *s)
 {
@@ -1774,6 +2021,7 @@ void con_progress_end(void)
     }
 }
 
+#ifdef _WIN32
 char *con_read_line(void)
 {
     HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
@@ -1790,6 +2038,8 @@ char *con_read_line(void)
     return xstrdup(buf);
 }
 
+#endif
+
 void con_log(int kind, const char *msg)
 {
     con_progress_end();
@@ -1804,7 +2054,8 @@ void con_log(int kind, const char *msg)
     }
     if (g_vt && *col) fputs(col, stdout);
     fputs(pre, stdout);
-    fputs(msg, stdout);
+    /* parts of a message can come from a server: no control codes for the terminal */
+    for (const char *p = msg; *p; p++) fputc((unsigned char)*p < 32 && *p != '\n' && *p != '\t' ? ' ' : *p, stdout);
     if (g_vt && *col) fputs("\x1b[0m", stdout);
     fputc('\n', stdout);
     fflush(stdout);

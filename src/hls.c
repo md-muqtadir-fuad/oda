@@ -1,13 +1,13 @@
 /*
- * Open Download Manager - HLS (.m3u8) stream downloader.
+ * Open Download Accelerator - HLS (.m3u8) stream downloader.
  *
  * Picks the best quality from a master playlist, downloads the media
  * segments in parallel, decrypts AES-128 segments (Windows CNG), and joins
- * them into one file. Segments are cached in "<name>.ulhls\" so an
+ * them into one file. Segments are cached in "<name>.ulhls\" (in WORK_DIR) so an
  * interrupted download resumes. With ffmpeg available the result is
  * remuxed to .mp4 (and separate audio renditions are merged in).
  */
-#include "odm.h"
+#include "oda.h"
 #include <process.h>
 #include <bcrypt.h>
 #include <errno.h>
@@ -297,7 +297,7 @@ typedef struct {
 
 static char *seg_path(const char *dir, int i)
 {
-    return i < 0 ? xasprintf("%s\\init.seg", dir) : xasprintf("%s\\%06d.seg", dir, i);
+    return i < 0 ? xasprintf("%s" UL_SEP "init.seg", dir) : xasprintf("%s" UL_SEP "%06d.seg", dir, i);
 }
 
 static int get_key(hls_ctx *c, int k, uint8_t out[16], char *err, size_t errlen)
@@ -428,7 +428,7 @@ static unsigned __stdcall hls_worker(void *arg)
    closed); others see ERROR_SHARING_VIOLATION. */
 static HANDLE cache_lock(const char *dir)
 {
-    char *p = xasprintf("%s\\.lock", dir);
+    char *p = path_join(dir, ".lock");
     wchar_t *w = wpath(p);
     HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, NULL);
@@ -437,12 +437,21 @@ static HANDLE cache_lock(const char *dir)
     return h;
 }
 
+/* the cache folder of a stream (track "") or of its picture or sound (".video", ".audio") */
+static char *cache_dir(const char *base, const char *track)
+{
+    char *p = xasprintf("%s%s", base, track), *w = work_base(p), *d = xasprintf("%s.ulhls", w);
+    free(p);
+    free(w);
+    return d;
+}
+
 /* is a download running in the cache folder of this base name right now? */
 static int hls_cache_busy(const char *base)
 {
-    static const char *sfx[] = { ".ulhls", ".video.ulhls", ".audio.ulhls" };
+    static const char *sfx[] = { "", ".video", ".audio" };
     for (size_t i = 0; i < sizeof sfx / sizeof *sfx; i++) {
-        char *d = xasprintf("%s%s", base, sfx[i]);
+        char *d = cache_dir(base, sfx[i]);
         int busy = 0;
         if (dir_exists(d)) {
             HANDLE h = cache_lock(d);
@@ -544,12 +553,13 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
     else if (str_iends(first, ".aac")) ext = ".aac";
     free(first);
 
-    char *out = xasprintf("%s%s", base, ext);
-    char *dest = want ? xstrdup(want) : (ff && !strcmp(ext, ".ts")) ? xasprintf("%s.mp4", base) : xstrdup(out);
+    char *wb = work_base(base), *out = xasprintf("%s%s", wb, ext);          /* the joined segments */
+    char *dest = want ? xstrdup(want) : xasprintf("%s%s", base, ff && !strcmp(ext, ".ts") ? ".mp4" : ext);
     char *id = stream_id(url, m->nsegs);
     hls_ctx *c = xcalloc(1, sizeof *c);
     c->s = s; c->cfg = cfg; c->hd = hd; c->m = m;
-    c->dir = xasprintf("%s.ulhls", base);
+    c->dir = xasprintf("%s.ulhls", wb);
+    free(wb);
     c->segdone = xcalloc((size_t)m->nsegs, 1);
     InitializeCriticalSection(&c->lock);
     task_set_file(t, path_basename(dest), dest);
@@ -571,8 +581,13 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
     }
 
     if (!joined) {
-        if (dir_create(c->dir) != 0) {
-            tlog(t, LOG_ERR, "cannot create folder %s", c->dir);
+        for (int k = 0; k < 5; k++) {          /* another download that ends may take the empty folder away */
+            work_make(c->dir);
+            if (dir_create(c->dir) == 0) break;
+            win_errstr(GetLastError(), err, sizeof err);
+        }
+        if (!dir_exists(c->dir)) {
+            tlog(t, LOG_ERR, "cannot create folder %s: %s", c->dir, err);
             goto done;
         }
         c->dirlock = cache_lock(c->dir);
@@ -601,7 +616,7 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
         {
             size_t uq = strcspn(url, "?#");
             char *sid = xasprintf("%.*s\n%d\n", (int)uq, url, m->nsegs);
-            char *mf = xasprintf("%s\\stream.txt", c->dir);
+            char *mf = path_join(c->dir, "stream.txt");
             size_t ol = 0;
             char *old = read_file(mf, &ol);
             if (!old || strcmp(old, sid) != 0) {
@@ -775,7 +790,7 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
             file_delete(p);
             free(p);
         }
-        char *mf = xasprintf("%s\\stream.txt", c->dir);
+        char *mf = path_join(c->dir, "stream.txt");
         file_delete(mf);
         free(mf);
         CloseHandle(c->dirlock);                       /* deletes .lock: the folder is empty now */
@@ -799,9 +814,10 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
                 rc = 2;
                 goto done;
             } else {
-                tlog(t, LOG_WARN, "ffmpeg conversion failed; kept %s", out);
                 free(dest);
-                dest = xstrdup(out);
+                dest = xasprintf("%s%s", base, ext);
+                if (strcmp(dest, out) != 0 && file_rename(out, dest) != 0) { free(dest); dest = xstrdup(out); }
+                tlog(t, LOG_WARN, "ffmpeg conversion failed; kept %s", dest);
             }
         } else if (file_rename(out, dest) != 0) {
             tlog(t, LOG_ERR, "could not rename %s to %s: %s", out, dest, win_errstr(GetLastError(), err, sizeof err));
@@ -852,8 +868,11 @@ static int pick_variant(const hls_variant *v, int n, int max_height)
 
 static char *default_base(const ul_config *cfg, const char *url)
 {
+    /* the user's name for it (one that ends in .m3u8 is the link's, handed on by a browser) */
+    const char *given = cfg->out_name ? path_basename(cfg->out_name) : "";
+    int named = *given && _stricmp(path_ext(given), ".m3u8") != 0;
     char *fn = url_filename(url);
-    char *stem = fn ? path_strip_ext(fn) : xstrdup("video");
+    char *stem = named ? xstrdup(given) : fn ? path_strip_ext(fn) : xstrdup("video");
     /* "clip.mp4.m3u8" -> "clip" (it became "clip.mp4.mp4") */
     static const char *media_ext[] = { ".mp4", ".ts", ".m4s", ".m4v", ".aac", ".m4a", ".mkv", ".webm", ".mov" };
     for (size_t i = 0; i < sizeof media_ext / sizeof *media_ext; i++) {
@@ -864,7 +883,7 @@ static char *default_base(const ul_config *cfg, const char *url)
                                      "manifest", "main", "video", "stream", "media", "mono" };
     int is_generic = 0;
     for (size_t i = 0; i < sizeof generic / sizeof *generic; i++)
-        if (str_istarts(stem, generic[i])) is_generic = 1;
+        if (!named && str_istarts(stem, generic[i])) is_generic = 1;
     if (is_generic) {
         /* use the parent folder name: .../my-movie/index.m3u8 -> my-movie */
         size_t q = strcspn(url, "?#");
@@ -895,9 +914,9 @@ static char *default_base(const ul_config *cfg, const char *url)
 /* a download of this name is paused (its segment cache is still there) */
 static int hls_cache_exists(const char *base)
 {
-    static const char *sfx[] = { ".ulhls", ".video.ulhls", ".audio.ulhls" };
+    static const char *sfx[] = { "", ".video", ".audio" };
     for (size_t i = 0; i < sizeof sfx / sizeof *sfx; i++) {
-        char *p = xasprintf("%s%s", base, sfx[i]);
+        char *p = cache_dir(base, sfx[i]);
         int e = dir_exists(p);
         free(p);
         if (e) return 1;
@@ -908,14 +927,42 @@ static int hls_cache_exists(const char *base)
 /* a finished (or finishing) file already has this name */
 static int hls_name_used(const char *base)
 {
-    static const char *sfx[] = { ".mp4", ".ts", ".aac", ".mp4.ulpart", ".ts.ulpart", ".aac.ulpart" };
+    static const char *sfx[] = { ".mp4", ".ts", ".aac" };
     for (size_t i = 0; i < sizeof sfx / sizeof *sfx; i++) {
-        char *p = xasprintf("%s%s", base, sfx[i]);
-        int e = file_exists(p);
+        char *p = xasprintf("%s%s", base, sfx[i]), *w = work_base(p), *part = xasprintf("%s.ulpart", w);
+        int e = file_exists(p) || file_exists(part);
         free(p);
+        free(w);
+        free(part);
         if (e) return 1;
     }
     return 0;
+}
+
+/* Picture and sound of a stream that has them separately: to be merged, so
+   unfinished data. Two files next to the others without ffmpeg, or when an
+   earlier run without it (or a failed merge) left them there. */
+static char *track_base(const char *base, const char *track, int merge)
+{
+    static const char *const ext[] = { ".ts", ".mp4", ".aac" };
+    char *p = xasprintf("%s%s", base, track);
+    for (size_t i = 0; i < sizeof ext / sizeof *ext && merge; i++) {
+        char *f = xasprintf("%s%s", p, ext[i]);
+        if (file_exists(f)) merge = 0;
+        free(f);
+    }
+    if (!merge) return p;
+    char *w = work_base(p);
+    free(p);
+    return w;
+}
+
+/* a merge that failed: the two files become visible */
+static void track_keep(char **file)
+{
+    char *o = work_outside(*file);
+    if (strcmp(o, *file) != 0 && file_rename(*file, o) == 0) { free(*file); *file = o; }
+    else free(o);
 }
 
 int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_headers *hd, const char *hint)
@@ -994,7 +1041,7 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
     int rc;
     if (audio_url) {
         char *target = hint ? xstrdup(hint) : xasprintf("%s.mp4", base);
-        char *vb = xasprintf("%s.video", base), *ab = xasprintf("%s.audio", base);
+        char *vb = track_base(base, ".video", ffmpeg != NULL), *ab = track_base(base, ".audio", ffmpeg != NULL);
         char *vout = NULL, *aout = NULL;
         rc = hls_fetch_media(s, cfg, hd, media_url, NULL, vb, "video: ", NULL, NULL, &vout);
         if (rc == 0) rc = hls_fetch_media(s, cfg, hd, audio_url, NULL, ab, "audio: ", NULL, NULL, &aout);
@@ -1014,13 +1061,16 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
                     tlog(t, LOG_WARN, "paused - start it again to finish merging.");
                     rc = 2;
                 } else {
+                    track_keep(&vout);
+                    track_keep(&aout);
                     tlog(t, LOG_WARN, "ffmpeg merge failed; kept %s and %s", vout, aout);
                     task_set_file(t, path_basename(vout), vout);
                     if (hint) rc = 1;                /* the caller needs exactly `hint` */
                 }
                 task_set_stage(t, "%s", "");
             } else {
-                tlog(t, LOG_WARN, "audio and video are separate files. Install ffmpeg to merge them automatically.");
+                tlog(t, LOG_WARN, "This stream has picture and sound separately: saved as two files. "
+                                  "To get one file, install ffmpeg (" UL_FFMPEG_HOW ") and download it again.");
                 tlog(t, LOG_DIM, "  Saved %s", vout);
                 tlog(t, LOG_DIM, "  Saved %s", aout);
                 task_set_file(t, path_basename(vout), vout);
@@ -1037,6 +1087,7 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
     free(media_url);
     free(audio_url);
     free(media_text);
+    work_tidy(base);
     free(base);
     return rc;
 }

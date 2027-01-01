@@ -1,5 +1,5 @@
 /*
- * Open Download Manager - segmented multi-connection download engine.
+ * Open Download Accelerator - segmented multi-connection download engine.
  *
  * The file is split into segments, one per connection. A connection that
  * finishes its segment helps the one that would finish last: it takes over
@@ -7,10 +7,10 @@
  * the speeds measured so far (#17). So every connection stays busy until
  * the last bytes, and a slow or stuck one never holds up the download.
  *
- * Progress is checkpointed to "<file>.ulstate" so an interrupted download
+ * Progress is checkpointed to "<file>.ulstate" (in WORK_DIR, with the partial file) so an interrupted download
  * (pause, crash, network loss) resumes where it stopped.
  */
-#include "odm.h"
+#include "oda.h"
 #include <process.h>
 #include <winioctl.h>
 
@@ -601,7 +601,8 @@ static int load_state(dl_ctx *c, const char *path)
                 segs[nseg].hold = a;
                 nseg++;
             } else if (strcmp(v, "end") == 0) {
-                ended = 1;
+                ended = 1;                     /* always the last line: what follows is not ours */
+                break;
             }
         }
     }
@@ -816,8 +817,7 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
     char *worker_url = xstrdup(probe.final_url ? probe.final_url : job->url);
     c->url = worker_url;
 
-    char *part = xasprintf("%s.ulpart", job->path);
-    char *state = xasprintf("%s.ulstate", job->path);
+    char *base = work_base(job->path), *part = xasprintf("%s.ulpart", base), *state = xasprintf("%s.ulstate", base);
     const char *name = path_basename(job->path);
     int resumed = 0, rc = 1;
     int64_t already = 0;
@@ -861,11 +861,18 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
     }
 
     wchar_t *wpart = wpath(part);
-    c->file = CreateFileW(wpart, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                          resumed ? OPEN_EXISTING : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD open_err = 0;
+    for (int k = 0; k < 5; k++) {             /* another download that ends may take the empty folder away */
+        DWORD dir_err = work_make(part) == 0 ? 0 : GetLastError();
+        c->file = CreateFileW(wpart, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                              resumed ? OPEN_EXISTING : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        open_err = GetLastError();
+        if (c->file != INVALID_HANDLE_VALUE || open_err != ERROR_PATH_NOT_FOUND) break;
+        if (dir_err) open_err = dir_err;      /* why: no permission, a read-only drive, ... */
+    }
     free(wpart);
     if (c->file == INVALID_HANDLE_VALUE) {
-        tlog(t, LOG_ERR, "cannot create %s: %s", part, win_errstr(GetLastError(), err, sizeof err));
+        tlog(t, LOG_ERR, "cannot create %s: %s", part, win_errstr(open_err, err, sizeof err));
         http_close(&probe);
         goto out;
     }
@@ -1054,12 +1061,14 @@ out:
     free(ws);
     if (c->handoff) { http_close(c->handoff); free(c->handoff); }
     if (c->file != INVALID_HANDLE_VALUE) CloseHandle(c->file);
+    work_tidy(job->path);
     CloseHandle(c->finished);
     DeleteCriticalSection(&c->lock);
     free(c->etag);
     free(c->lastmod);
     free(worker_url);
     free(c);
+    free(base);
     free(part);
     free(state);
     return rc;

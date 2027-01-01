@@ -1,5 +1,5 @@
 /*
- * Open Download Manager - FTP downloads (plain FTP: RFC 959, 2428, 3659).
+ * Open Download Accelerator - FTP downloads (plain FTP: RFC 959, 2428, 3659).
  *
  * Plugs into the HTTP interface: ftp_request() opens its own control
  * connection, logs in, emulates a byte range with SIZE + REST and starts
@@ -11,9 +11,9 @@
  * within a fraction of a second, and the network timeout of the settings
  * applies to every single step (connect, each reply, each read).
  *
- * Set ODM_FTP_TRACE=1 to log the control dialogue to stderr.
+ * Set ODA_FTP_TRACE=1 to log the control dialogue to stderr.
  */
-#include "odm.h"
+#include "oda.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <process.h>
@@ -124,7 +124,7 @@ static BOOL CALLBACK net_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
     g_wsa_rc = WSAStartup(MAKEWORD(2, 2), &wd);
     InitializeCriticalSection(&g_hlock);
     InitializeConditionVariable(&g_hcv);
-    const char *t = getenv("ODM_FTP_TRACE");
+    const char *t = getenv("ODA_FTP_TRACE");
     g_trace = t && *t && strcmp(t, "0") != 0;
     return TRUE;
 }
@@ -241,7 +241,8 @@ static SOCKET tcp_connect(ftp_conn *c, const struct sockaddr *sa, int salen)
         if (w < 0) { closesocket(sk); return INVALID_SOCKET; }
         if (w == W_TIMEOUT) e = WSAETIMEDOUT;
         else {
-            int soerr = 0, l = sizeof soerr;
+            int soerr = 0;
+            socklen_t l = sizeof soerr;
             if (getsockopt(sk, SOL_SOCKET, SO_ERROR, (char *)&soerr, &l) == 0 && soerr == 0) return sk;
             e = soerr ? soerr : WSAECONNREFUSED;
         }
@@ -882,7 +883,7 @@ static int login_failed(ftp_conn *c, int code)
     if (code == 421 || (code >= 400 && has_busy_text(c->text))) return busy(c, code);
     if (code == 534 || code == 522 || (code >= 500 && has_tls_text(c->text)))
         return ferr(c, ERROR_NOT_SUPPORTED, "the FTP server only accepts encrypted connections (FTPS), "
-                    "which Open Download Manager does not support (%d %.120s)", code, c->text);
+                    "which Open Download Accelerator does not support (%d %.120s)", code, c->text);
     if (code == 530 || code == 332 || code == 532 || code == 331) {
         snprintf(c->msg, sizeof c->msg, "FTP login failed (%d %.150s)", code, c->text);
         trace(c, '!', c->msg);

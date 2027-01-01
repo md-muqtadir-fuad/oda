@@ -1,4 +1,4 @@
-"""Hostile/quirky HTTP server for Open Download Manager tests.
+"""Hostile/quirky HTTP server for Open Download Accelerator tests.
 
 usage: python -I evilserver.py PORT ROOT LOGFILE
 

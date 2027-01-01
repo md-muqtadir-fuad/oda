@@ -1,12 +1,12 @@
-// Open Download Manager video tagger: a small "ODM" button that pops up on videos.
+// Open Download Accelerator video tagger: a small "ODA" button that pops up on videos.
 // Runs in every page and frame.
 //
 // Security: the button lives in a CLOSED shadow root, so page scripts can't
 // reach or click it, and every action requires a trusted (real user /
 // real browser) event. A page can never start a download by itself.
 (() => {
-  if (window.__odmTagger) return;
-  window.__odmTagger = true;
+  if (window.__odaTagger) return;
+  window.__odaTagger = true;
 
   const MIN_W = 200, MIN_H = 112;          // ignore thumbnails smaller than this
   const ICON_ONLY_BELOW = 300;             // narrow videos get just the icon
@@ -27,7 +27,7 @@
   });
 
   // ---- the button, sealed off from the page ------------------------------
-  const host = document.createElement("odm-tagger");
+  const host = document.createElement("oda-tagger");
   host.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:0;left:0;display:none;";
   const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `
@@ -83,9 +83,9 @@
 </style>
 <div class="wrap">
   <div class="bar">
-    <button class="go" title="Download this video with Open Download Manager">
+    <button class="go" title="Download this video with Open Download Accelerator">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg>
-      <span>ODM</span>
+      <span>ODA</span>
     </button>
     <button class="x" title="Hide for this video">&times;</button>
   </div>
@@ -297,14 +297,14 @@
     if (busy) return;
     busy = true;
     menu.hidden = true;
-    say("Sending to Open Download Manager…");
+    say("Sending to Open Download Accelerator…");
     const r = await ask({ type: "download", job });
     busy = false;
-    if (r && r.ok) say("✓ Sent to Open Download Manager");
+    if (r && r.ok) say("✓ Sent to Open Download Accelerator");
     else {
-      const err = (r && r.error) || "Open Download Manager is not reachable";
+      const err = (r && r.error) || "Open Download Accelerator is not reachable";
       say(/native messaging|not found|forbidden|not connected/i.test(err)
-            ? "Open Download Manager is not connected - run \"odm --install\" once" : "Failed: " + err, true);
+            ? "Open Download Accelerator is not connected - run \"oda --install\" once" : "Failed: " + err, true);
     }
   }
 
@@ -335,7 +335,7 @@
         row.className = "qrow";
         b.append(row);
         // Best and Audio right away; the heights this video really has
-        // follow when Open Download Manager has looked (#9); the full list if it can't
+        // follow when Open Download Accelerator has looked (#9); the full list if it can't
         fillQualities(row, o.job, null);
         ask({ type: "qualities" }).then((r) => {
           if (!row.isConnected) return;

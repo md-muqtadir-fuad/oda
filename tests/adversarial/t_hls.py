@@ -1,6 +1,4 @@
 """HLS (hls.c / http_get_body) adversarial tests.   python -I t_hls.py [name-substring ...]"""
-import ctypes
-import ctypes.wintypes as wt
 import os
 import subprocess
 import sys
@@ -132,7 +130,7 @@ def t_aes():
     S = Server(srv)
     try:
         rc, txt, el, to = run(["-d", out, S.url("/f/k/enc.m3u8")], out, 60)
-        outs = [f for f in os.listdir(out) if not f.endswith(".ulhls")]
+        outs = [f for f in os.listdir(out) if f != oskit.WORK_DIR]
         got = open(os.path.join(out, outs[0]), "rb").read() if outs else b""
         report("AES-128 with explicit IV and sequence IV", rc == 0 and got == b"".join(plain),
                "rc=%s out=%s match=%s %s" % (rc, outs, got == b"".join(plain), tail(txt, 1)))
@@ -152,28 +150,12 @@ def t_truncated_playlist():
     S = Server(srv)
     try:
         rc, txt, el, to = run(["-R", "1", "-d", out, S.url("/f/t/list.m3u8?liecl=%d" % len(pl))], out, 60)
-        outs = [f for f in os.listdir(out) if not f.endswith(".ulhls")]
+        outs = [f for f in os.listdir(out) if f != oskit.WORK_DIR]
         size = os.path.getsize(os.path.join(out, outs[0])) if outs else 0
         report("playlist body shorter than its Content-Length", rc != 0,
                "rc=%s saved %d of %d bytes; %s" % (rc, size, n * 10000, tail(txt, 3)))
     finally:
         S.stop()
-
-
-def mem_of(pid):
-    class PMC(ctypes.Structure):
-        _fields_ = [("cb", wt.DWORD), ("PageFaultCount", wt.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t),
-                    ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
-                    ("PeakPagefileUsage", ctypes.c_size_t)]
-    k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x1000 | 0x0010, False, pid)
-    c = PMC()
-    c.cb = ctypes.sizeof(c)
-    ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(c), c.cb)
-    k.CloseHandle(h)
-    return c.PagefileUsage
 
 
 def t_infinite_playlist():
@@ -187,7 +169,7 @@ def t_infinite_playlist():
             time.sleep(1)
             if p.poll() is not None:
                 break
-            samples.append(mem_of(p.pid) // (1 << 20))
+            samples.append((oskit.proc_stats(p.pid) or (0, 0, 0))[1] >> 10)
         alive = p.poll() is None
         p.kill()
         p.wait()

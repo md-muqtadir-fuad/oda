@@ -1,4 +1,4 @@
-/* Test helper: stands in for Open-Download-Manager-Setup-<version>.exe in the update
+/* Test helper: stands in for Open-Download-Accelerator-Setup-<version>.exe in the update
    test. It installs nothing; it writes the command line it was started
    with to the file named by FAKE_SETUP_LOG and exits.
    Build: gcc -O1 fakesetup.c -o fakesetup.exe */

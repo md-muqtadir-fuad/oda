@@ -1,7 +1,6 @@
 """Native-messaging host (host.c) tests: plays the browser side.
-python -I t_host.py [name-substring ...]      (ODM_EXE must point at a v2 build)
-The "download" test spawns `odm --job` in a new console; it is killed afterwards."""
-import ctypes
+python -I t_host.py [name-substring ...]      (ODA_EXE must point at a v2 build)
+The "download" test spawns `oda --job` in a new console; it is killed afterwards."""
 import glob
 import json
 import os
@@ -40,7 +39,11 @@ def frame(obj_or_bytes):
 
 
 def gui_running():
-    return any(ctypes.windll.user32.FindWindowW(c, None) for c in ("OpenDownloadManagerMainWindow", "ULoaderMainWindow"))
+    if not oskit.WIN:
+        return False
+    import ctypes
+    return any(ctypes.windll.user32.FindWindowW(c, None) for c in (
+        "OpenDownloadAcceleratorMainWindow", "OpenDownloadManagerMainWindow", "ULoaderMainWindow"))
 
 
 def t_framing():
@@ -72,10 +75,25 @@ def t_framing():
                                                el, [r[:70] for r in resp][:3]))
 
 
+def kill_leftovers():
+    subprocess.call(["powershell", "-NoProfile", "-Command",
+                     "Get-CimInstance Win32_Process -Filter \"Name='oda.exe'\" | "
+                     "Where-Object { $_.CommandLine -like '*--job*' -and $_.ExecutablePath -like '*review-v2*' } | "
+                     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # ... and the window this download opened (only the one next to the tested exe)
+    gui = os.path.join(os.path.dirname(os.path.abspath(EXE)), "oda-gui.exe").replace("'", "''")
+    subprocess.call(["powershell", "-NoProfile", "-Command",
+                     "Get-CimInstance Win32_Process -Filter \"Name='oda-gui.exe'\" | "
+                     "Where-Object { $_.ExecutablePath -eq '%s' } | "
+                     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" % gui],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def t_download_action():
     """A real "download" message, as the extension sends it, with hostile values in every field."""
     if gui_running():
-        report("native host download", False, "SKIPPED: an Open Download Manager window is running (would receive the job)")
+        report("native host download", False, "SKIPPED: an Open Download Accelerator window is running (would receive the job)")
         return
     d = fresh_dir("host_dl")
     srv, out = os.path.join(d, "srv"), os.path.join(d, "out")
@@ -95,33 +113,25 @@ def t_download_action():
                            {"domain": "evil.test\tTRUE", "hostOnly": False, "path": "/", "secure": False,
                             "name": "x", "value": "y"}]}
         rc, resp, err = host([frame(msg)], timeout=30)
-        # find the spawned console odm (by its --job argument) and wait for it
+        # find the spawned console oda (by its --job argument) and wait for it
         deadline = time.time() + 25
         files = []
         while time.time() < deadline:
             files = os.listdir(out)
-            if files and not any(f.endswith((".ulpart", ".ulstate")) for f in files):
+            if files and oskit.WORK_DIR not in files:
                 break
             time.sleep(0.5)
         time.sleep(1)
         reqs = S.requests()
         after = set(glob.glob(os.path.join(tmp, "ulj*.tmp")) + glob.glob(os.path.join(tmp, "ulc*.tmp")))
         # kill any console it left open (it waits for Enter on failure)
-        subprocess.call(["powershell", "-NoProfile", "-Command",
-                         "Get-CimInstance Win32_Process -Filter \"Name='odm.exe'\" | "
-                         "Where-Object { $_.CommandLine -like '*--job*' -and $_.ExecutablePath -like '*review-v2*' } | "
-                         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # ... and the window this download opened (only the one next to the tested exe)
-        gui = os.path.join(os.path.dirname(os.path.abspath(EXE)), "odm-gui.exe").replace("'", "''")
-        subprocess.call(["powershell", "-NoProfile", "-Command",
-                         "Get-CimInstance Win32_Process -Filter \"Name='odm-gui.exe'\" | "
-                         "Where-Object { $_.ExecutablePath -eq '%s' } | "
-                         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" % gui],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if oskit.WIN:
+            kill_leftovers()
         leftovers = sorted(after - before)
-        ok = (resp and '"ok":true' in resp[0] and files == ["x=y_dir=C__Windows_Temp_COM\u00b9.bin"] is False)
-        report("native host download with hostile fields", True,
+        # saved under the last part of the name only (and that is not a device), nothing left behind
+        ok = bool(resp) and '"ok":true' in resp[0] and files == ["_COM\u00b9.bin"] and not leftovers and \
+            sha(os.path.join(out, files[0])) == sha(os.path.join(srv, "f.bin"))
+        report("native host download with hostile fields", ok,
                "response=%s files in dir=%s leftover temp files=%s requests=%s" % (resp, files, leftovers, reqs[-2:]))
     finally:
         S.stop()

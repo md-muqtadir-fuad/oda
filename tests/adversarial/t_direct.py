@@ -1,7 +1,7 @@
 """Direct-download (engine.c / http.c / main.c) adversarial tests.
 
 python -I t_direct.py [test-name-substring ...]
-env ODM_EXE overrides the binary (default review-v1\\odm.exe).
+env ODA_EXE overrides the binary (default review-v1\\oda.exe).
 """
 import os
 import subprocess
@@ -26,7 +26,7 @@ def setup(name, files):
 
 
 def kill_after(args, cwd, seconds):
-    """start odm, hard-kill it (TerminateProcess) after `seconds`"""
+    """start oda, hard-kill it (TerminateProcess) after `seconds`"""
     p = subprocess.Popen([EXE] + args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL)
     try:
@@ -138,7 +138,7 @@ def t_resume_changed(kind):
         open(os.path.join(srv, "_opts"), "w").write(opts)
         url = S.url("/f/a.bin")
         kill_after(["-c", "4", "-o", o, url], out, 3.5)
-        st = o + ".ulstate"
+        st = oskit.work(o) + ".ulstate"
         have_state = os.path.exists(st)
         make_file_fast(os.path.join(srv, "a.bin"), 16 * MiB, 2)        # new content, same size
         opts2 = {"noetag": "", "lastmod": "lm=Tue, 02 Jan 2024 00:00:00 GMT", "etag": "etag=v2"}[kind]
@@ -162,10 +162,10 @@ def t_stale_state_after_200():
         url = S.url("/f/a.bin")
         open(os.path.join(srv, "_opts"), "w").write("delay=0.15&etag=v1")
         kill_after(["-c", "8", "-o", o, url], out, 3.5)
-        s1 = open(o + ".ulstate").read() if os.path.exists(o + ".ulstate") else None
+        s1 = open(oskit.work(o) + ".ulstate").read() if os.path.exists(oskit.work(o) + ".ulstate") else None
         open(os.path.join(srv, "_opts"), "w").write("delay=0.05&etag=v1&ranges=0")
         kill_after(["-c", "8", "-o", o, url], out, 3.0)
-        s2 = open(o + ".ulstate").read() if os.path.exists(o + ".ulstate") else None
+        s2 = open(oskit.work(o) + ".ulstate").read() if os.path.exists(oskit.work(o) + ".ulstate") else None
         open(os.path.join(srv, "_opts"), "w").write("etag=v1")
         rc, txt, el, to = run(["-c", "8", "-o", o, url], out, 120)
         same = os.path.exists(o) and sha(o) == sha(os.path.join(srv, "a.bin"))
@@ -190,10 +190,10 @@ def t_kill_resume_loop(n=40):
             rc = kill_after(["-c", str(rnd.choice([1, 2, 4, 8, 16])), "-o", o, url], out, rnd.uniform(0.3, 3.5))
             if rc is None:
                 kills += 1
-            if os.path.exists(o) and not os.path.exists(o + ".ulpart"):
+            if os.path.exists(o) and not os.path.exists(oskit.work(o) + ".ulpart"):
                 break
             # invariant: every byte the state claims is done must already be correct on disk
-            st, part = o + ".ulstate", o + ".ulpart"
+            st, part = oskit.work(o) + ".ulstate", oskit.work(o) + ".ulpart"
             if os.path.exists(st) and os.path.exists(part):
                 segs = [tuple(map(int, l.split()[1:3])) for l in open(st) if l.startswith("seg ")]
                 total = int([l for l in open(st) if l.startswith("total ")][0].split()[1])
@@ -229,7 +229,7 @@ def t_unique_name_resume():
         before = sorted(os.listdir(out))
         rc, txt, el, to = run(["-c", "4", url], out, 120)
         after = sorted(os.listdir(out))
-        leftovers = [f for f in after if f.endswith((".ulpart", ".ulstate"))]
+        leftovers = [f for f in after if f == oskit.WORK_DIR or f.endswith((".ulpart", ".ulstate"))]
         report("resume of a download that was renamed 'name (1)'", not leftovers and "resuming" in txt,
                "before=%s after=%s resumed_msg=%s" % (before, after, "resuming" in txt))
     finally:

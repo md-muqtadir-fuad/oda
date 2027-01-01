@@ -1,4 +1,4 @@
-// Open Download Manager extension popup.
+// Open Download Accelerator extension popup.
 const $ = (id) => document.getElementById(id);
 
 const DEFAULTS = {
@@ -50,8 +50,8 @@ async function send(job, button) {
   if (button) button.disabled = true;
   const r = await ask({ type: "download", job });
   if (button) button.disabled = false;
-  if (r && r.ok) say("Sent to Open Download Manager.", true);
-  else say("Failed: " + ((r && r.error) || "Open Download Manager is not reachable"), false);
+  if (r && r.ok) say("Sent to Open Download Accelerator.", true);
+  else say("Failed: " + ((r && r.error) || "Open Download Accelerator is not reachable"), false);
   return r;
 }
 
@@ -61,11 +61,11 @@ async function checkConnection() {
   if (r && r.ok) {
     st.textContent = "connected";
     st.className = "status ok";
-    $("version").textContent = "Open Download Manager " + r.version + (r.ytdlp ? "" : " · video sites need yt-dlp");
-    // Open Download Manager was updated but the browser still runs the old extension (#11)
+    $("version").textContent = "Open Download Accelerator " + r.version + (r.ytdlp ? "" : " · video sites need yt-dlp");
+    // Open Download Accelerator was updated but the browser still runs the old extension (#11)
     const mine = chrome.runtime.getManifest().version;
     if (r.version && r.version !== mine)
-      $("version").textContent = "Open Download Manager " + r.version + " · reload this extension to update it (it is " + mine + ")";
+      $("version").textContent = "Open Download Accelerator " + r.version + " · reload this extension to update it (it is " + mine + ")";
     $("setup").hidden = true;
   } else {
     st.textContent = "not connected";
@@ -176,11 +176,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   $("copyCmd").addEventListener("click", () => {
-    navigator.clipboard.writeText("odm --install").then(() => say("Copied.", true));
+    navigator.clipboard.writeText("oda --install").then(() => say("Copied.", true));
   });
   $("openApp").addEventListener("click", async () => {
     const r = await ask({ type: "open" });
-    if (!r || !r.ok) say((r && r.error) || "Open Download Manager is not reachable", false);
+    if (!r || !r.ok) say((r && r.error) || "Open Download Accelerator is not reachable", false);
   });
 
   if (pageOk) site = siteOf(tab.url).replace(/^www\./, "");
@@ -209,7 +209,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (pageOk) pageQualities(tab.url);
 });
 
-// Only the qualities this page's video really has, once Open Download Manager has
+// Only the qualities this page's video really has, once Open Download Accelerator has
 // looked (#9); the full list stays when it cannot tell.
 async function pageQualities(url) {
   const r = await ask({ type: "qualities", url });

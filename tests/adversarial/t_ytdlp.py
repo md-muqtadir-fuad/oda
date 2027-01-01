@@ -8,21 +8,21 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *  # noqa
 
-FAKE = os.path.join(ADV, "harness", "fake_ytdlp2.exe")
+FAKE = os.path.join(ADV, "harness", oskit.prog("fake_ytdlp2"))
 
 
 def setup(name):
     d = fresh_dir("yt_" + name)
     for sub in ("srv", "out", "bin", "tools", "cwd"):
         os.makedirs(os.path.join(d, sub))
-    exe = os.path.join(d, "bin", "odm.exe")       # private copy: nothing next to it
+    exe = os.path.join(d, "bin", oskit.prog("oda"))       # private copy: nothing next to it
     shutil.copy(EXE, exe)
     return d, exe
 
 
 def env_with_fake(d, out_text, extra=None):
     tools = os.path.join(d, "tools")
-    shutil.copy(FAKE, os.path.join(tools, "yt-dlp.exe"))
+    shutil.copy(FAKE, os.path.join(tools, oskit.prog("yt-dlp")))
     op = os.path.join(d, "ytout.txt")
     open(op, "wb").write(out_text.encode("utf-8"))
     e = {"PATH": tools + os.pathsep + os.environ["PATH"], "FAKE_YTDLP_OUT": op,
@@ -97,11 +97,11 @@ def t_planted_ytdlp():
     try:
         import urllib.parse
         cwd = os.path.join(d, "cwd")
-        u1 = S.url("/f/payload.exe?cd=" + urllib.parse.quote('attachment; filename="yt-dlp.exe"'))
+        u1 = S.url("/f/payload.exe?cd=" + urllib.parse.quote('attachment; filename="%s"' % oskit.prog("yt-dlp")))
         u2 = S.url("/html")
         e = {"PATH": os.environ["PATH"]}
         rc, o, el, to = run([u1, u2], cwd, 60, env=e, exe=exe)
-        ran = os.path.exists(os.path.join(cwd, "yt-dlp.exe.ran"))
+        ran = os.path.exists(os.path.join(cwd, oskit.prog("yt-dlp") + ".ran"))
         report("downloaded yt-dlp.exe in cwd gets executed", not ran,
                "rc=%s files in cwd=%s ; %s" % (rc, sorted(os.listdir(cwd)), tail(o, 2)))
     finally:
@@ -141,13 +141,44 @@ def t_output_name_without_extension():
 
         two = ulvid([S.url("/f/v.bin"), S.url("/f/a.bin")], ext="mp4", vext="mp4", aext="m4a", title="T", vid="1")
         env = env_with_fake(d, two)
-        shutil.copy(FAKE, os.path.join(d, "tools", "ffmpeg.exe"))
+        shutil.copy(FAKE, os.path.join(d, "tools", oskit.prog("ffmpeg")))
         merged = []
         for given in ("clip", "clip.v2", "clip.MKV"):
             run(["--ytdlp", "-d", out, "-o", given, "https://example.com/watch"], os.path.join(d, "cwd"), 60, env=env, exe=exe)
             log = open(os.path.join(d, "ytlog.txt"), encoding="utf-8").read().splitlines()     # ffmpeg ran last
             merged.append(log[-1].replace("/", "\\").rsplit("\\", 1)[-1])
         report("-o for a merged video: an extension ffmpeg knows", merged == ["clip.mp4", "clip.v2.mp4", "clip.MKV"], merged)
+    finally:
+        S.stop()
+
+
+def t_clean_up_while_joining():
+    """--clean in another window while ffmpeg joins picture and sound: both are in use"""
+    d, exe = setup("cleanjoin")
+    srv = os.path.join(d, "srv")
+    for i, n in enumerate(("v.bin", "a.bin")):
+        make_file_fast(os.path.join(srv, n), 3000, i)
+    S = Server(srv)
+    try:
+        out = os.path.join(d, "out")
+        env = env_with_fake(d, ulvid([S.url("/f/v.bin"), S.url("/f/a.bin")], ext="mp4", vext="mp4", aext="m4a", title="T", vid="1"))
+        env["FAKE_YTDLP_MS"] = "4000"
+        ff = os.path.join(d, "tools", oskit.prog("ffmpeg"))
+        shutil.copy(FAKE, ff)
+        p = subprocess.Popen([exe, "--ytdlp", "-d", out, "-o", "clip", "https://example.com/watch"], cwd=os.path.join(d, "cwd"),
+                             env=dict(os.environ, **env), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.time() + 40
+        while not os.path.exists(ff + ".ran") and time.time() < end:
+            time.sleep(0.1)
+        work = os.path.join(out, oskit.WORK_DIR)
+        before = sorted(os.listdir(work))
+        r = subprocess.run([exe, "--clean", "-d", out], input=b"y\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        text = r.stdout.decode("utf-8", "replace")
+        after = sorted(os.listdir(work))
+        joining = p.poll() is None
+        p.wait(60)
+        report("--clean leaves files alone that ffmpeg is joining", joining and len(before) == 2 and after == before
+               and "running right now" in text, "before=%s after=%s joining=%s\n%s" % (before, after, joining, text))
     finally:
         S.stop()
 
@@ -169,7 +200,7 @@ def t_formats_heights():
 
 
 def t_outdated_ytdlp_updates_and_retries():
-    """a video yt-dlp can no longer find: Open Download Manager runs yt-dlp -U and tries once more (#10);
+    """a video yt-dlp can no longer find: Open Download Accelerator runs yt-dlp -U and tries once more (#10);
     when -U finds nothing newer, it gives up instead of looping"""
     d, exe = setup("selfupdate")
     srv = os.path.join(d, "srv")
@@ -217,7 +248,7 @@ def t_unsolved_puzzle_updates_ytdlp():
             open(out2, "wb").write(ulvid([S.url("/f/v.bin")], ext="bin", title="second", vid="1").encode())
             env = env_with_fake(d, puzzle + ulvid([S.url("/f/v.bin")], ext="bin", title="first", vid="1"),
                                 {"FAKE_YTDLP_UPDATE_OUT": upd, "FAKE_YTDLP_OUT2": out2})
-            shutil.copy(FAKE, os.path.join(d, "tools", "deno.exe"))
+            shutil.copy(FAKE, os.path.join(d, "tools", oskit.prog("deno")))
             out = os.path.join(d, "out")
             rc, o, el, to = run(["--ytdlp", "-d", out, "https://www.youtube.com/watch?v=x"], os.path.join(d, "cwd"), 60,
                                 env=env, exe=exe)
@@ -231,6 +262,7 @@ def t_unsolved_puzzle_updates_ytdlp():
 
 
 TESTS = [t_unsolved_puzzle_updates_ytdlp, t_vext_traversal, t_title_newline, t_cmdline_roundtrip, t_planted_ytdlp, t_quality_args, t_formats_heights,
+         t_output_name_without_extension, t_clean_up_while_joining,
          t_outdated_ytdlp_updates_and_retries]
 
 if __name__ == "__main__":

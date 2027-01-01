@@ -1,9 +1,11 @@
 /*
- * Open Download Manager - fast multi-connection downloader for Windows
+ * Open Download Accelerator - fast multi-connection downloader for Windows and Linux
  * Shared declarations.
+ *
+ * On Linux the Windows calls below come from src/posix/ (see windows.h there).
  */
-#ifndef ODM_H
-#define ODM_H
+#ifndef ODA_H
+#define ODA_H
 
 #define __USE_MINGW_ANSI_STDIO 1
 #ifndef WIN32_LEAN_AND_MEAN
@@ -24,35 +26,51 @@
 #include <limits.h>
 
 /* 64-bit only: progress counters (volatile LONG64) are read by other
-   threads without locks, which is tear-free only on 64-bit Windows */
-_Static_assert(sizeof(void *) == 8, "Open Download Manager is built for 64-bit Windows (x86_64 MinGW-w64)");
+   threads without locks, which is tear-free only on 64-bit systems */
+_Static_assert(sizeof(void *) == 8, "Open Download Accelerator is built for 64-bit systems (Windows: x86_64 MinGW-w64)");
 
-#define UL_NAME        "Open Download Manager"
-#define UL_PRODUCT     "OpenDownloadManager"   /* the name where spaces are not allowed (User-Agent) */
-#define UL_VERSION     "1.4.0"
+#define UL_NAME        "Open Download Accelerator"
+#define UL_PRODUCT     "OpenDownloadAccelerator"   /* the name where spaces are not allowed (User-Agent) */
+#define UL_VERSION     "1.5.0"
 #define UL_MAX_CONN    32
 #define UL_MAX_HEADERS 48
 #define UL_SEGVIEW     64          /* resolution of the progress segment map */
-#define UL_DEFAULT_UA  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " \
+#ifdef _WIN32
+#define UL_SEP         "\\"        /* between folders */
+#define UL_UA_SYSTEM   "Windows NT 10.0; Win64; x64"
+#define UL_YTDLP_HOW   "Settings > Install / update yt-dlp, or oda --get-ytdlp"
+#define UL_DENO_HOW    "winget install DenoLand.Deno"
+#define UL_DENO_FILE   "deno.exe next to oda.exe"
+#define UL_FFMPEG_HOW  "run the full setup, or put ffmpeg.exe next to oda.exe"
+#else
+#define UL_SEP         "/"
+#define UL_UA_SYSTEM   "X11; Linux x86_64"
+#define UL_YTDLP_HOW   "oda --get-ytdlp"
+#define UL_DENO_HOW    "see https://deno.com"
+#define UL_DENO_FILE   "deno next to oda"
+#define UL_FFMPEG_HOW  "on Debian, Ubuntu and the like: sudo apt install ffmpeg"
+#endif
+#define UL_DEFAULT_UA  "Mozilla/5.0 (" UL_UA_SYSTEM ") AppleWebKit/537.36 " \
                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 /* GUI <-> native host contract */
 #ifndef UL_GUI_CLASS                    /* a test build may use its own class */
-#define UL_GUI_CLASS      L"OpenDownloadManagerMainWindow"
+#define UL_GUI_CLASS      L"OpenDownloadAcceleratorMainWindow"
 #define UL_REAL_WINDOW    1
 #endif
-#define UL_GUI_EXE        "odm-gui.exe"
+#define UL_GUI_EXE        "oda-gui.exe"
 #define UL_COPYDATA_JOB   0x554C4A42   /* WM_COPYDATA dwData; lpData = UTF-8 job file path */
-#define UL_HOST_NAME      "com.opendownloadmanager.host"
+#define UL_HOST_NAME      "com.opendownloadaccelerator.host"
 
-/* The program was called U-loader up to version 1.3.0. What it left on a
-   computer under that name keeps working: */
-#define OLD_NAME          "U-loader"                 /* data folder in %APPDATA% (copied once) */
-#define OLD_GUI_CLASS     L"ULoaderMainWindow"       /* a window of the old version still open */
-#define OLD_HOST_NAME     "com.uloader.host"         /* what an extension not reloaded yet asks for */
-#define OLD_HOST_JSON     "uloader-host.json"
-#define OLD_LIST_MAGIC    "ULOADER-LIST 1"           /* first line of downloads.txt */
-#define OLD_META_STREAM   "uloader.meta"
+/* The program was called Open Download Manager in version 1.4.0 and U-loader
+   before that. What it left on a computer under those names keeps working.
+   Lists for an array, the newest name first: */
+#define OLD_NAMES         "Open Download Manager", "U-loader"          /* data folder in %APPDATA% (copied once) */
+#define OLD_GUI_CLASSES   L"OpenDownloadManagerMainWindow", L"ULoaderMainWindow"   /* windows still open */
+#define OLD_HOSTS         { "com.opendownloadmanager.host", "odm-host.json" }, \
+                          { "com.uloader.host", "uloader-host.json" }  /* what an extension not reloaded yet asks for */
+#define OLD_LIST_MAGICS   "ODM-LIST 1", "ULOADER-LIST 1"               /* first line of downloads.txt */
+#define OLD_META_STREAMS  "odm.meta", "uloader.meta"
 
 /* ------------------------------------------------------------------ */
 /* configuration                                                       */
@@ -155,7 +173,7 @@ void     task_progress(ul_task *t);          /* fields updated -> notify front-e
 void     tlog(ul_task *t, int kind, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
 
 /* Job files: what the browser extension / native host hands over.
-   Text, one "key=value" per line, first line "ODM-JOB 1".
+   Text, one "key=value" per line, first line "ODA-JOB 1".
    Keys: url, mode (auto|direct|ytdlp), referer, ua, name, dir,
    connections, quality, cookies (path of a Netscape cookies.txt). */
 int  job_load(const char *path, ul_config *cfg, char **url);
@@ -241,10 +259,10 @@ int         category_of(const char *filename);
    cfg->by_category is on. malloc'ed. */
 char       *category_folder(const ul_config *cfg, const char *filename);
 
-/* The data folder: ODM_DATA (or ULOADER_DATA, its old name), else
-   %APPDATA%\Open Download Manager - the first time a copy of U-loader's. malloc'ed. */
-char *odm_data_dir(void);
-/* The browser extension has talked to Open Download Manager (#13): the native host
+/* The data folder: ODA_DATA (on Windows also its earlier names ODM_DATA and ULOADER_DATA), else
+   %APPDATA%\Open Download Accelerator - the first time a copy of the earlier name's. malloc'ed. */
+char *oda_data_dir(void);
+/* The browser extension has talked to Open Download Accelerator (#13): the native host
    records it, the window asks. */
 void browser_mark_connected(void);
 int  browser_connected(void);
@@ -261,6 +279,7 @@ const char *path_ext(const char *p);         /* ".ext" or "" */
 char   *path_strip_ext(const char *p);
 char   *path_dirname(const char *p);
 int     file_exists(const char *p);
+int64_t file_disk_size(const char *p);      /* less than file_size() for a sparse file */
 int     dir_exists(const char *p);
 int64_t file_size(const char *p);
 int     file_sha256(const char *p, char hex[65]);   /* lower-case hex; 0 ok, -1 cannot read */
@@ -282,10 +301,38 @@ int     dir_remove(const char *p);
 FILE   *fopen_u8(const char *p, const char *mode);
 char   *read_file(const char *p, size_t *len);
 char   *unique_path(const char *path);
+/* Unfinished data is kept in a hidden folder next to the finished files: the
+   same drive, so a finished file only has to be renamed, and no cleaner of
+   the system's temporary files takes it away. */
+#define WORK_DIR ".oda-temp"
+char   *work_base(const char *path);         /* <folder>\.oda-temp\<name>: add ".ulpart", ".ulstate", ... */
+int     work_make(const char *base);         /* create the folder `base` is in */
+void    work_tidy(const char *path);         /* remove that folder when nothing is left in it */
+char   *work_outside(const char *path);      /* the same name in the folder of the finished files */
+char   *work_stem(const char *name);         /* "clip.mp4", "clip.f-audio.m4a.ulpart", "clip.ulhls" -> "clip" */
+typedef struct {
+    char   *path, *stem;
+    int64_t size;             /* what it takes up on the disk */
+    int     is_dir, busy;     /* busy: a download is writing it right now */
+} work_item;
+int     work_list(const char *dir, work_item **v, int n);   /* adds the unfinished data in `dir`; the new count */
+int     work_remove(const work_item *w);
+void    work_list_free(work_item *v, int n);
 int64_t disk_free(const char *dir_or_file);
 char   *exe_dir(void);
 char   *downloads_dir(void);
-char   *find_tool(const char *exe_name);
+char   *find_tool(const char *exe_name);      /* "yt-dlp.exe", "ffmpeg.exe"...; without ".exe" on Linux */
+/* where helper programs are installed, and yt-dlp's file for this system on its release page */
+char   *tools_dir(void);
+const char *ytdlp_asset(void);
+int     make_executable(const char *p);
+
+#ifndef _WIN32
+/* posix/os.c, for host.c */
+char   *exe_path(void);                       /* NULL if unknown */
+char   *config_home(void);                    /* ~/.config, NULL without a home folder */
+int     spawn_detached(const char *const *argv, const char *log);   /* outlives this program; log: NULL = no output */
+#endif
 
 /* processes */
 #define RUN_FAILED INT_MIN   /* run_process: could not start, or stopped because of a pause */
@@ -409,10 +456,10 @@ int ytdlp_install(http_session *s, ul_config *cfg);
    yt-dlp. `msg` gets yt-dlp's last line or the reason. */
 int ytdlp_self_update(const ul_task *t, char *msg, size_t msglen);
 
-/* Open Download Manager's own updates (#11): the latest release on GitHub (or
-   ODM_UPDATE_URL, for tests). */
+/* Open Download Accelerator's own updates (#11): the latest release on GitHub (or
+   ODA_UPDATE_URL, for tests). */
 typedef struct {
-    char    version[32];         /* "1.4.0" */
+    char    version[32];         /* "1.5.0" */
     char    page[512];           /* the release page */
     char    setup_url[1024];     /* the setup attached to it, "" = none */
     char    setup_name[128];

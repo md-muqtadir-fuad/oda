@@ -1,32 +1,42 @@
 /*
- * Open Download Manager - browser integration.
+ * Open Download Accelerator - browser integration.
  *
- * The browser extension talks to "odm.exe" through Chrome/Edge native
+ * The browser extension talks to "oda.exe" through Chrome/Edge native
  * messaging: the browser starts us with "chrome-extension://<id>/" as the
  * first argument and exchanges length-prefixed JSON on stdin/stdout.
  * A download request becomes a job file that is handed to the running
- * Open Download Manager window (WM_COPYDATA), or to a newly started one.
+ * Open Download Accelerator window (WM_COPYDATA), or to a newly started one.
  *
- * Only the Open Download Manager extension (fixed ID below) may talk to this host: the
+ * Only the Open Download Accelerator extension (fixed ID below) may talk to this host: the
  * browser enforces "allowed_origins" from the manifest we register.
  */
-#include "odm.h"
+#include "oda.h"
 #include <process.h>
+#ifdef _WIN32
 #include <ole2.h>
 #include <exdisp.h>
 #include <shldisp.h>
 #include <shlobj.h>
 #include <servprov.h>
+#endif
 
 #define UL_EXT_ID "ednpijjpophhlcbidanppgjliblinjga"
 #define MAX_MSG   (4u << 20)
 
+#ifdef _WIN32
 static const wchar_t *BROWSER_KEYS[] = {
     L"Software\\Google\\Chrome\\NativeMessagingHosts\\",
     L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\",
     L"Software\\Chromium\\NativeMessagingHosts\\",
     L"Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\",
 };
+#else
+/* in ~/.config: a browser is there when its folder is */
+static const char *BROWSER_DIRS[][2] = {       /* folder of the settings, name */
+    { "google-chrome", "Chrome" }, { "microsoft-edge", "Edge" }, { "chromium", "Chromium" },
+    { "BraveSoftware/Brave-Browser", "Brave" }, { "vivaldi", "Vivaldi" },
+};
+#endif
 
 /* ------------------------------------------------------------------ */
 static int read_exact(HANDLE h, void *buf, DWORD n)
@@ -60,6 +70,7 @@ static int write_msg(HANDLE h, const char *json)
     return write_all(h, &len, 4) && write_all(h, json, len);
 }
 
+#ifdef _WIN32
 static char *exe_path(void)
 {
     wchar_t buf[MAX_PATH * 4];
@@ -67,6 +78,8 @@ static char *exe_path(void)
     if (!n || n >= MAX_PATH * 4) return NULL;
     return w_to_u8(buf);
 }
+
+#endif
 
 /* Browser cookies -> Netscape cookies.txt in %TEMP% (deleted after the job). */
 static char *write_cookie_file(const char *msg)
@@ -125,6 +138,7 @@ static char *write_cookie_file(const char *msg)
     return path;
 }
 
+#ifdef _WIN32
 /* GUIDs not every MinGW import library carries */
 static const GUID UL_CLSID_ShellWindows = { 0x9BA05972, 0xF6A8, 0x11CF, { 0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39 } };
 static const GUID UL_IID_IShellWindows  = { 0x85CB6900, 0x4D95, 0x11CF, { 0x96, 0x0C, 0x00, 0x80, 0xC7, 0xF4, 0xEE, 0x85 } };
@@ -266,7 +280,63 @@ static const char *deliver_job(const char *job)
     return via;
 }
 
-/* Before taking a download over from the browser: can Open Download Manager really get
+static int window_running(void) { return FindWindowW(UL_GUI_CLASS, NULL) != NULL; }
+
+/* bring the window to the front, or start it */
+static int window_show(void)
+{
+    HWND hw = FindWindowW(UL_GUI_CLASS, NULL);
+    if (hw) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hw, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(hw, WM_APP + 7, 0, 0);       /* "show yourself" */
+        return 1;
+    }
+    char *dir = exe_dir();
+    char *gui = path_join(dir, UL_GUI_EXE);
+    int ok = file_exists(gui) && spawn(gui, "", 0);
+    free(gui);
+    free(dir);
+    return ok;
+}
+#else
+/* There is no window on Linux: a download from the browser gets a terminal of its own, or,
+   without one (a computer used over the network), runs in the background with a log file. */
+static const char *deliver_job(const char *job)
+{
+    static const char *const terms[][2] = {
+        { "x-terminal-emulator", "-e" }, { "gnome-terminal", "--" }, { "konsole", "-e" }, { "xfce4-terminal", "-x" },
+        { "kitty", NULL }, { "alacritty", "-e" }, { "foot", NULL }, { "xterm", "-e" },
+    };
+    char *self = exe_path();
+    const char *via = NULL, *x = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY");
+    if (self && ((x && *x) || (w && *w)))
+        for (size_t i = 0; i < sizeof terms / sizeof *terms && !via; i++) {
+            char *term = find_tool(terms[i][0]);
+            if (!term) continue;
+            const char *with[] = { term, terms[i][1], self, "--job", job, NULL };
+            const char *bare[] = { term, self, "--job", job, NULL };
+            if (spawn_detached(terms[i][1] ? with : bare, NULL)) via = "console";
+            free(term);
+        }
+    if (!via && self) {
+        char *dir = oda_data_dir(), *log = path_join(dir, "downloads.log");
+        dir_create(dir);
+        const char *args[] = { self, "--job", job, NULL };
+        if (spawn_detached(args, log)) via = "console";
+        free(dir);
+        free(log);
+    }
+    free(self);
+    return via;
+}
+
+static int window_running(void) { return 0; }
+static int window_show(void) { return 0; }
+#endif
+
+/* Before taking a download over from the browser: can Open Download Accelerator really get
    it? Asks for the first byte with the browser's cookies, referer and
    identity. A refusal (403, 401...) or a web page instead of the file
    (a login wall) means "no" - the browser then keeps its own download. */
@@ -296,7 +366,7 @@ static int verify_download(const char *url, const char *ref, const char *ua, con
             if (page && ok == 0 && (r.status == 200 || r.status == 206))
                 snprintf(err, errlen, "the server sent a web page instead of the file (sign-in needed?)");
             else if (!ok)
-                snprintf(err, errlen, "the server refused Open Download Manager (HTTP %d)", r.status);
+                snprintf(err, errlen, "the server refused Open Download Accelerator (HTTP %d)", r.status);
             http_close(&r);
         }
         http_session_free(s);
@@ -368,7 +438,7 @@ static void handle(const char *msg, sbuf *resp)
         char *yt = find_tool("yt-dlp.exe"), *ff = find_tool("ffmpeg.exe");
         sb_printf(resp, "{\"ok\":true,\"version\":\"%s\",\"ytdlp\":%s,\"ffmpeg\":%s,\"gui\":%s}",
                   UL_VERSION, yt ? "true" : "false", ff ? "true" : "false",
-                  FindWindowW(UL_GUI_CLASS, NULL) ? "true" : "false");
+                  window_running() ? "true" : "false");
         free(yt);
         free(ff);
     } else if (action && !strcmp(action, "download")) {
@@ -396,7 +466,7 @@ static void handle(const char *msg, sbuf *resp)
                 /* the browser keeps this download */
                 if (cookies) file_delete(cookies);
                 sb_puts(resp, "{\"ok\":false,\"error\":");
-                json_put_string(resp, verr[0] ? verr : "Open Download Manager cannot get this file");
+                json_put_string(resp, verr[0] ? verr : "Open Download Accelerator cannot get this file");
                 sb_printf(resp, ",\"status\":%d}", status);
                 free(verify); free(mode); free(ref); free(ua); free(name); free(dir);
                 free(conn); free(qual); free(cookies); free(url);
@@ -414,29 +484,15 @@ static void handle(const char *msg, sbuf *resp)
             } else {
                 if (job) file_delete(job);
                 if (cookies) file_delete(cookies);
-                sb_puts(resp, "{\"ok\":false,\"error\":\"could not start Open Download Manager\"}");
+                sb_puts(resp, "{\"ok\":false,\"error\":\"could not start Open Download Accelerator\"}");
             }
             free(job); free(mode); free(ref); free(ua); free(name); free(dir);
             free(conn); free(qual); free(cookies);
         }
         free(url);
     } else if (action && !strcmp(action, "open")) {
-        HWND hw = FindWindowW(UL_GUI_CLASS, NULL);
-        int ok = 0;
-        if (hw) {
-            DWORD pid = 0;
-            GetWindowThreadProcessId(hw, &pid);
-            AllowSetForegroundWindow(pid);
-            PostMessageW(hw, WM_APP + 7, 0, 0);       /* "show yourself" */
-            ok = 1;
-        } else {
-            char *dir = exe_dir();
-            char *gui = path_join(dir, UL_GUI_EXE);
-            ok = file_exists(gui) && spawn(gui, "", 0);
-            free(gui);
-            free(dir);
-        }
-        sb_puts(resp, ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"Open Download Manager window not found\"}");
+        int ok = window_show();
+        sb_puts(resp, ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"Open Download Accelerator window not found\"}");
     } else {
         sb_puts(resp, "{\"ok\":false,\"error\":\"unknown action\"}");
     }
@@ -473,7 +529,7 @@ static int host_register(const char *name, const char *manifest, const char *sel
     sbuf js = { 0 };
     sb_puts(&js, "{\n  \"name\": ");
     json_put_string(&js, name);
-    sb_puts(&js, ",\n  \"description\": \"Open Download Manager\",\n  \"path\": ");
+    sb_puts(&js, ",\n  \"description\": \"Open Download Accelerator\",\n  \"path\": ");
     json_put_string(&js, self);
     sb_puts(&js, ",\n  \"type\": \"stdio\",\n  \"allowed_origins\": [\"chrome-extension://" UL_EXT_ID "/\"]\n}\n");
     FILE *f = fopen_u8(manifest, "wb");
@@ -485,6 +541,7 @@ static int host_register(const char *name, const char *manifest, const char *sel
         file_delete(manifest);
         return -1;
     }
+#ifdef _WIN32
     wchar_t *wm = u8_to_w(manifest);
     int okc = 0;
     for (size_t i = 0; i < sizeof BROWSER_KEYS / sizeof *BROWSER_KEYS; i++) {
@@ -499,58 +556,101 @@ static int host_register(const char *name, const char *manifest, const char *sel
     }
     free(wm);
     if (!okc) { ul_log(LOG_ERR, "could not register with any browser"); return -1; }
+#endif
     return 0;
 }
 
 static void host_unregister(const char *name, const char *manifest)
 {
+#ifdef _WIN32
     for (size_t i = 0; i < sizeof BROWSER_KEYS / sizeof *BROWSER_KEYS; i++) {
         wchar_t key[256];
         swprintf(key, 256, L"%ls%hs", BROWSER_KEYS[i], name);
         RegDeleteKeyW(HKEY_CURRENT_USER, key);
     }
+#endif
+    (void)name;
     file_delete(manifest);
 }
 
-int host_install(int uninstall)
+/* how to add the extension, after the connection is there */
+static void tell_about_extension(const char *dir, const char *browsers)
 {
-    char *dir = exe_dir();
-    char *manifest = path_join(dir, "odm-host.json"), *old = path_join(dir, OLD_HOST_JSON);
-    char *self = exe_path();
-    int rc = 0;
-
-    if (uninstall) {
-        host_unregister(UL_HOST_NAME, manifest);
-        host_unregister(OLD_HOST_NAME, old);
-        ul_log(LOG_OK, "Browser integration removed.");
-        goto done;
-    }
-    if (!self) {
-        /* the browser needs the full path; a bare "odm.exe" would be
-           looked up in the browser's own folder */
-        ul_log(LOG_ERR, "cannot find the path of odm.exe - browser integration not installed.");
-        rc = 1;
-        goto done;
-    }
-    /* under the old name too: a browser that has not reloaded the extension
-       since the program was called U-loader still asks for it */
-    if (host_register(UL_HOST_NAME, manifest, self) != 0 || host_register(OLD_HOST_NAME, old, self) != 0) {
-        rc = 1;
-        goto done;
-    }
-
     char *ext = path_join(dir, "extension");
-    ul_log(LOG_OK, "Browser integration registered for Chrome, Edge, Brave and Chromium.");
+    ul_log(LOG_OK, "Browser integration registered for %s.", browsers);
     ul_log(LOG_INFO, "\nNow add the extension to your browser (one time):");
     ul_log(LOG_INFO, "  1. Open  chrome://extensions  (Edge: edge://extensions)");
     ul_log(LOG_INFO, "  2. Turn on \"Developer mode\"");
     ul_log(LOG_INFO, "  3. Click \"Load unpacked\" and choose:  %s", dir_exists(ext) ? ext : "the 'extension' folder");
-    ul_log(LOG_DIM, "\nTo remove it later:  odm --uninstall");
+    ul_log(LOG_DIM, "\nTo remove it later:  oda --uninstall");
     free(ext);
+}
+
+#ifdef _WIN32
+int host_install(int uninstall)
+{
+    char *dir = exe_dir();
+    char *self = exe_path();
+    int rc = 0;
+    /* under the earlier names too: a browser that has not reloaded the extension
+       since the program got its name still asks for them */
+    static const struct { const char *name, *json; } HOSTS[] = { { UL_HOST_NAME, "oda-host.json" }, OLD_HOSTS };
+
+    if (uninstall) {
+        for (size_t i = 0; i < sizeof HOSTS / sizeof *HOSTS; i++) {
+            char *manifest = path_join(dir, HOSTS[i].json);
+            host_unregister(HOSTS[i].name, manifest);
+            free(manifest);
+        }
+        ul_log(LOG_OK, "Browser integration removed.");
+        goto done;
+    }
+    if (!self) {
+        /* the browser needs the full path; a bare "oda.exe" would be
+           looked up in the browser's own folder */
+        ul_log(LOG_ERR, "cannot find the path of oda.exe - browser integration not installed.");
+        rc = 1;
+        goto done;
+    }
+    for (size_t i = 0; i < sizeof HOSTS / sizeof *HOSTS && !rc; i++) {
+        char *manifest = path_join(dir, HOSTS[i].json);
+        if (host_register(HOSTS[i].name, manifest, self) != 0) rc = 1;
+        free(manifest);
+    }
+    if (!rc) tell_about_extension(dir, "Chrome, Edge, Brave and Chromium");
 done:
     free(dir);
-    free(manifest);
-    free(old);
     free(self);
     return rc;
 }
+#else
+/* each browser has a folder for the description files of its native hosts */
+int host_install(int uninstall)
+{
+    char *cfg = config_home(), *self = exe_path(), *dir = exe_dir();
+    int rc = 0;
+    sbuf found = { 0 };
+    for (size_t i = 0; cfg && self && i < sizeof BROWSER_DIRS / sizeof *BROWSER_DIRS; i++) {
+        char *b = path_join(cfg, BROWSER_DIRS[i][0]), *h = path_join(b, "NativeMessagingHosts");
+        char *file = xasprintf("%s/%s.json", h, UL_HOST_NAME);
+        if (uninstall) host_unregister(UL_HOST_NAME, file);
+        else if (dir_exists(b)) {
+            if (dir_create(h) == 0 && host_register(UL_HOST_NAME, file, self) == 0)
+                sb_printf(&found, "%s%s", found.len ? ", " : "", BROWSER_DIRS[i][1]);
+            else rc = 1;
+        }
+        free(b); free(h); free(file);
+    }
+    if (uninstall) ul_log(LOG_OK, "Browser integration removed.");
+    else if (found.len) tell_about_extension(dir, found.s);
+    else if (!rc) {
+        ul_log(LOG_ERR, "No Chrome, Edge, Brave or Chromium found for this user. Start the browser once, then try again.");
+        rc = 1;
+    }
+    sb_free(&found);
+    free(cfg);
+    free(self);
+    free(dir);
+    return rc;
+}
+#endif

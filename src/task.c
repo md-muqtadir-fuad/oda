@@ -1,9 +1,9 @@
 /*
- * Open Download Manager - tasks: one download, run the same way by the console, the
+ * Open Download Accelerator - tasks: one download, run the same way by the console, the
  * GUI and the browser bridge. Dispatches each link to the right engine:
  * direct file (http/https/ftp), HLS stream, torrent, or video site.
  */
-#include "odm.h"
+#include "oda.h"
 #include <process.h>
 
 /* ------------------------------------------------------------------ */
@@ -29,14 +29,15 @@ static int name_taken_locked(const char *path)
 }
 
 /* Reserve `*path` for this download. If another running download (in this
-   window or in another Open Download Manager process) is already writing to that name,
+   window or in another Open Download Accelerator process) is already writing to that name,
    switch to "name (N).ext". */
 static void name_reserve(char **path, int may_rename)
 {
     InitOnceExecuteOnce(&g_names_once, names_init, NULL, NULL);
     EnterCriticalSection(&g_names_lock);
     for (int i = 0; i < 1000 && may_rename; i++) {
-        char *part = xasprintf("%s.ulpart", *path);
+        char *wb = work_base(*path), *part = xasprintf("%s.ulpart", wb);
+        free(wb);
         int busy = name_taken_locked(*path);
         if (!busy && file_exists(part)) {        /* held open by another process? */
             wchar_t *w = wpath(part);
@@ -53,9 +54,10 @@ static void name_reserve(char **path, int may_rename)
             const char *ext = path_ext(u);
             for (int k = 1; k < 100000; k++) {
                 char *v = xasprintf("%s_%d%s", stem, k, ext);
-                char *vp = xasprintf("%s.ulpart", v), *vs = xasprintf("%s.ulstate", v);
+                char *vb = work_base(v), *vp = xasprintf("%s.ulpart", vb), *vs = xasprintf("%s.ulstate", vb);
                 /* free here AND on disk: never take over somebody's file */
                 int unused = !name_taken_locked(v) && !file_exists(v) && !file_exists(vp) && !file_exists(vs);
+                free(vb);
                 free(vp);
                 free(vs);
                 if (unused) { free(u); u = v; break; }
@@ -344,7 +346,8 @@ static char *find_renamed_resume(const char *path, const char *url)
     char *found = NULL;
     for (int i = 1; i < 1000 && !found; i++) {
         char *cand = xasprintf("%s (%d)%s", stem, i, ext);
-        char *st = xasprintf("%s.ulstate", cand);
+        char *wb = work_base(cand), *st = xasprintf("%s.ulstate", wb);
+        free(wb);
         int has_state = file_exists(st), has_file = file_exists(cand);
         if (has_state) {
             size_t len;
@@ -368,7 +371,7 @@ static char *find_renamed_resume(const char *path, const char *url)
 /* Same size is not enough to call a file "already downloaded". A finished
    download remembers the server's ETag / Last-Modified (file_meta_write),
    and those decide. Without that record (a file from elsewhere, an older
-   Open Download Manager, a drive without NTFS streams) the first and last bytes are
+   Open Download Accelerator, a drive without NTFS streams) the first and last bytes are
    compared with the server. *probe_used is set once the probe response
    was read from: it can then no longer be streamed into the file. */
 static int is_same_file(http_session *s, const char *url, const ul_headers *hd, http_response *probe,
@@ -419,7 +422,7 @@ static int is_torrent_url(const char *url)
 }
 
 /* Some sites turn away programs that call themselves a browser. May this
-   download be asked for again under Open Download Manager's own name? Not if
+   download be asked for again under Open Download Accelerator's own name? Not if
    the user chose a name, or the link came with one (yt-dlp's do). */
 static int may_use_own_name(const ul_config *cfg, const char *url, const ul_headers *hd)
 {
@@ -427,6 +430,18 @@ static int may_use_own_name(const ul_config *cfg, const char *url, const ul_head
     if (cfg->user_agent && !str_istarts(cfg->user_agent, "Mozilla/")) return 0;
     for (int i = 0; i < cfg->nheaders; i++) if (str_istarts(cfg->headers[i], "user-agent")) return 0;
     return 1;
+}
+
+/* The server's certificate was refused: asking again and again would not change that.
+   (Windows mostly says just "security error", which is worth a second try.) */
+static int certificate_refused(DWORD e, int attempt)
+{
+    return e == ERROR_WINHTTP_SECURE_CERT_DATE_INVALID || e == ERROR_WINHTTP_SECURE_CERT_CN_INVALID ||
+           e == ERROR_WINHTTP_SECURE_INVALID_CA || (e == ERROR_WINHTTP_SECURE_FAILURE && attempt > 0)
+#ifdef ODA_ERROR_NO_CERTIFICATES
+           || e == ODA_ERROR_NO_CERTIFICATES
+#endif
+           ;
 }
 
 /* ------------------------------------------------------------------ */
@@ -453,6 +468,7 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
         }
         int rq = http_request(s, url, hd, 0, -1, 0, &probe, err, sizeof err);
         if (rq == -2) break;                       /* permanent: do not retry */
+        if (rq != 0 && !is_ftp && certificate_refused(GetLastError(), attempt)) break;
         if (rq != 0) continue;
         if (probe.status == 416) {   /* empty file or Range not accepted */
             http_close(&probe);
@@ -532,7 +548,7 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
         char *yt = find_tool("yt-dlp.exe");
         if (yt) { free(yt); return ytdlp_run(s, cfg, url); }
         tlog(t, LOG_ERR, "this link is a web page, not a file.");
-        tlog(t, LOG_INFO, "  To grab videos from web pages, install the site extractor once:  odm --get-ytdlp");
+        tlog(t, LOG_INFO, "  To grab videos from web pages, install the site extractor once:  oda --get-ytdlp");
         tlog(t, LOG_INFO, "  To save the page itself, use direct mode (--direct)");
         return 1;
     }
@@ -547,8 +563,9 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
         free(clean);
     } else path = pick_filename(cfg, url, &probe);
 
-    char *state = xasprintf("%s.ulstate", path);
+    char *wb = work_base(path), *state = xasprintf("%s.ulstate", wb);
     int resuming = file_exists(state);
+    free(wb);
     int probe_used = 0;                      /* read from by is_same_file */
     free(state);
     if (!resuming && file_exists(path)) {
@@ -667,7 +684,7 @@ int task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *ur
 /* ------------------------------------------------------------------ */
 int task_run(ul_task *t, ul_config *cfg)
 {
-    cfg->scan = 1;            /* the user's downloads; not Open Download Manager's own (updates, yt-dlp) */
+    cfg->scan = 1;            /* the user's downloads; not Open Download Accelerator's own (updates, yt-dlp) */
     /* The caller clears t->abort before it starts this thread. Clearing it
        here again would lose a Pause / Delete / Exit clicked in between.
        The GUI already marks the task "running", so earlier progress - not
@@ -708,7 +725,7 @@ int task_run(ul_task *t, ul_config *cfg)
     HANDLE wt = s ? (HANDLE)_beginthreadex(NULL, 0, watch_abort, &w, 0, NULL) : NULL;
     if (!s) {
         char e[200];
-        tlog(t, LOG_ERR, "cannot start WinHTTP: %s", win_errstr(GetLastError(), e, sizeof e));
+        tlog(t, LOG_ERR, "cannot start the network: %s", win_errstr(GetLastError(), e, sizeof e));
         rc = 1;
     } else if (is_magnet(url) || (str_iends(url, ".torrent") && file_exists(url))) {
         rc = torrent_run(s, cfg, url, NULL, 0);
@@ -748,7 +765,7 @@ int task_run(ul_task *t, ul_config *cfg)
 }
 
 /* ------------------------------------------------------------------ */
-/* job files (browser extension -> native host -> odm / GUI)       */
+/* job files (browser extension -> native host -> oda / GUI)       */
 /* ------------------------------------------------------------------ */
 int job_load(const char *path, ul_config *cfg, char **url)
 {
@@ -756,7 +773,7 @@ int job_load(const char *path, ul_config *cfg, char **url)
     char *data = read_file(path, &len);
     *url = NULL;
     if (!data) return -1;
-    if (strncmp(data, "ODM-JOB 1", 9) != 0) { free(data); return -1; }
+    if (strncmp(data, "ODA-JOB 1", 9) != 0) { free(data); return -1; }
     char *cur = data;
     while (*cur) {
         char *nl = strchr(cur, '\n');
@@ -812,7 +829,7 @@ int job_cookie_file_is_temp(const char *path)
     char *t = w_to_u8(tdir);
     size_t tl = strlen(t);
     const char *base = path_basename(path);
-    int ok = _strnicmp(path, t, tl) == 0 && (size_t)(base - path) == tl && !strchr(path + tl, '\\') &&
+    int ok = _strnicmp(path, t, tl) == 0 && (size_t)(base - path) == tl && !strpbrk(path + tl, "\\/") &&
              str_istarts(base, "ulc") && str_iends(base, ".tmp");
     free(t);
     return ok;
@@ -835,7 +852,7 @@ char *job_write(const char *url, const char *mode, const char *referer, const ch
     char *path = w_to_u8(tfile);
     FILE *f = fopen_u8(path, "wb");
     if (!f) { file_delete(path); free(path); return NULL; }   /* GetTempFileName created it */
-    fprintf(f, "ODM-JOB 1\n");
+    fprintf(f, "ODA-JOB 1\n");
     job_line(f, "url", url);
     job_line(f, "mode", mode);
     job_line(f, "referer", referer);
@@ -851,10 +868,22 @@ char *job_write(const char *url, const char *mode, const char *referer, const ch
 }
 
 /* ------------------------------------------------------------------ */
-/* Open Download Manager's own updates (#11)                                        */
+/* Open Download Accelerator's own updates (#11)                                        */
 /* ------------------------------------------------------------------ */
 #define UL_RELEASES_API "https://api.github.com/repos/md-muqtadir-fuad/odm/releases/latest"
-#define UL_RELEASE_DL   "https://github.com/md-muqtadir-fuad/odm/releases/download/"
+#define UL_ACCOUNT      "https://github.com/md-muqtadir-fuad/"
+/* the file of a release that is for this system */
+#ifdef _WIN32
+#define UL_SETUP_STARTS "Open-Download-Accelerator-Setup"
+#define UL_SETUP_ENDS   ".exe"
+#else
+#define UL_SETUP_STARTS "oda-"
+#ifdef __aarch64__
+#define UL_SETUP_ENDS   "-linux-arm64.tar.gz"
+#else
+#define UL_SETUP_ENDS   "-linux-x86_64.tar.gz"
+#endif
+#endif
 
 /* "v1.10.2" vs "1.9" - numbers compared one by one */
 int version_newer(const char *a, const char *b)
@@ -871,13 +900,23 @@ int version_newer(const char *a, const char *b)
     return 0;
 }
 
+/* a file of this project's own releases: UL_ACCOUNT, the project (GitHub sends
+   on to its new name should it ever get one), /releases/download/ */
+static int own_release_url(const char *url)
+{
+    if (!str_istarts(url, UL_ACCOUNT)) return 0;
+    const char *p = url + strlen(UL_ACCOUNT);
+    size_t n = strcspn(p, "/?#%\\");
+    return n > 0 && *p != '.' && str_istarts(p + n, "/releases/download/");
+}
+
 int release_check(ul_release *rel, char *err, size_t errlen)
 {
     memset(rel, 0, sizeof *rel);
     rel->setup_size = -1;
     err[0] = 0;
     char env[512];
-    DWORD el = GetEnvironmentVariableA("ODM_UPDATE_URL", env, sizeof env);
+    DWORD el = GetEnvironmentVariableA("ODA_UPDATE_URL", env, sizeof env);
     int test = el > 0 && el < sizeof env;            /* tests point this at a local server */
     const char *api = test ? env : UL_RELEASES_API;
 
@@ -922,9 +961,9 @@ int release_check(ul_release *rel, char *err, size_t errlen)
                 char *digest = json_str(json_find(obj, "digest"));      /* "sha256:<64 hex digits>" */
                 /* only from this project's own release downloads (a local
                    server in the tests) */
-                int ok = name && url && str_istarts(name, "Open-Download-Manager-Setup") && str_iends(name, ".exe") &&
+                int ok = name && url && str_istarts(name, UL_SETUP_STARTS) && str_iends(name, UL_SETUP_ENDS) &&
                          !strpbrk(name, "\\/:") && strlen(url) < sizeof rel->setup_url &&
-                         (str_istarts(url, UL_RELEASE_DL) || (test && str_istarts(url, "http://127.0.0.1:")));
+                         (own_release_url(url) || (test && str_istarts(url, "http://127.0.0.1:")));
                 if (ok && !rel->setup_url[0]) {
                     snprintf(rel->setup_url, sizeof rel->setup_url, "%s", url);
                     snprintf(rel->setup_name, sizeof rel->setup_name, "%s", name);

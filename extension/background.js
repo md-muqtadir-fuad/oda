@@ -1,23 +1,23 @@
-// Open Download Manager browser extension - background service worker.
+// Open Download Accelerator browser extension - background service worker.
 //
-// * Right-click menus: send a link / media / page to Open Download Manager.
+// * Right-click menus: send a link / media / page to Open Download Accelerator.
 // * Captures browser downloads of chosen file types. The browser
-//   copy is only paused while Open Download Manager checks it can get the file; if it
-//   can't (login walls, 403s, Open Download Manager not installed) the browser resumes
+//   copy is only paused while Open Download Accelerator checks it can get the file; if it
+//   can't (login walls, 403s, Open Download Accelerator not installed) the browser resumes
 //   its own download, so nothing is ever lost. Alt+click, a list of sites
 //   and a 10-minute pause leave downloads to the browser (#18).
 // * Watches network traffic for videos and streams playing in each tab and
 //   lists them in the popup (badge shows how many were found).
 //
-// Talks to odm.exe through native messaging (host "com.opendownloadmanager.host").
+// Talks to oda.exe through native messaging (host "com.opendownloadaccelerator.host").
 // Cookies only ever go to that local program, never anywhere else.
 // Incognito tabs are never recorded or captured.
 
 importScripts("sites.js");
 
-const HOST = "com.opendownloadmanager.host";
-// up to version 1.3.0 the program was called U-loader; that one still answers here
-const OLD_HOST = "com.uloader.host";
+const HOST = "com.opendownloadaccelerator.host";
+// earlier names of the program: Open Download Manager (1.4.0) and U-loader (up to 1.3.0)
+const OLD_HOSTS = ["com.opendownloadmanager.host", "com.uloader.host"];
 
 const DEFAULTS = {
   capture: true,
@@ -35,9 +35,13 @@ async function getSettings() {
 }
 
 async function native(msg) {
-  const r = await nativeTo(HOST, msg);
-  // "Specified native messaging host not found.": nothing was sent yet
-  return !r.ok && /host not found/i.test(r.error || "") ? nativeTo(OLD_HOST, msg) : r;
+  let r = await nativeTo(HOST, msg);
+  for (const host of OLD_HOSTS) {
+    // "Specified native messaging host not found.": nothing was sent yet
+    if (r.ok || !/host not found/i.test(r.error || "")) break;
+    r = await nativeTo(host, msg);
+  }
+  return r;
 }
 
 function nativeTo(host, msg) {
@@ -47,7 +51,7 @@ function nativeTo(host, msg) {
         if (chrome.runtime.lastError) {
           resolve({ ok: false, error: chrome.runtime.lastError.message || "not connected" });
         } else {
-          resolve(resp && typeof resp === "object" ? resp : { ok: false, error: "no answer from Open Download Manager" });
+          resolve(resp && typeof resp === "object" ? resp : { ok: false, error: "no answer from Open Download Accelerator" });
         }
       });
     } catch (e) {
@@ -77,10 +81,10 @@ function validUrl(u) {
 // 0 = best, -1 = the sound only. A missing height means the next lower one.
 const QUALITIES = new Set([0, 2160, 1440, 1080, 720, 480, 360, -1]);
 
-// mode: "auto" (let Open Download Manager decide), "direct" (plain file), "ytdlp" (video page)
-// verify: ask Open Download Manager to check it can really get the file before accepting
+// mode: "auto" (let Open Download Accelerator decide), "direct" (plain file), "ytdlp" (video page)
+// verify: ask Open Download Accelerator to check it can really get the file before accepting
 // quality: one of QUALITIES for this download; undefined = the popup's default
-async function sendToOdm({ url, referer = "", filename = "", mode = "auto", verify = false, quality } = {}) {
+async function sendToOda({ url, referer = "", filename = "", mode = "auto", verify = false, quality } = {}) {
   if (!validUrl(url)) return { ok: false, error: "This kind of link cannot be downloaded." };
   if (!MODES.has(mode)) mode = "auto";
   if (typeof referer !== "string" || !/^https?:/i.test(referer)) referer = "";
@@ -89,13 +93,13 @@ async function sendToOdm({ url, referer = "", filename = "", mode = "auto", veri
   quality = Number(quality);
   if (!QUALITIES.has(quality)) quality = QUALITIES.has(Number(s.quality)) ? Number(s.quality) : 0;
   // Automated tests switch this on from DevTools so nothing reaches a real
-  // Open Download Manager; pages can't touch extension storage.
-  const t = await chrome.storage.local.get({ __odm_test_sink: false, __odm_test_reply: null });
-  if (t.__odm_test_sink) {
-    const j = await chrome.storage.local.get({ __odm_test_jobs: [] });
-    j.__odm_test_jobs.push({ url, referer, filename, mode, verify, quality });
-    await chrome.storage.local.set({ __odm_test_jobs: j.__odm_test_jobs });
-    return t.__odm_test_reply || { ok: true, via: "test" };
+  // Open Download Accelerator; pages can't touch extension storage.
+  const t = await chrome.storage.local.get({ __oda_test_sink: false, __oda_test_reply: null });
+  if (t.__oda_test_sink) {
+    const j = await chrome.storage.local.get({ __oda_test_jobs: [] });
+    j.__oda_test_jobs.push({ url, referer, filename, mode, verify, quality });
+    await chrome.storage.local.set({ __oda_test_jobs: j.__oda_test_jobs });
+    return t.__oda_test_reply || { ok: true, via: "test" };
   }
   return native({
     action: "download",
@@ -119,9 +123,9 @@ function notConnected(res) {
 }
 
 function reportFailure(res) {
-  notify("Open Download Manager",
+  notify("Open Download Accelerator",
     notConnected(res)
-      ? "Open Download Manager is not connected to this browser. Run \"odm --install\" once (or Settings > Connect to browsers in the Open Download Manager window)."
+      ? "Open Download Accelerator is not connected to this browser. Run \"oda --install\" once (or Settings > Connect to browsers in the Open Download Accelerator window)."
       : "Could not start the download: " + ((res && res.error) || "unknown error"));
 }
 
@@ -130,12 +134,12 @@ function reportFailure(res) {
 // ---------------------------------------------------------------------
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: "ul-link", title: "Download with Open Download Manager", contexts: ["link"] });
-    chrome.contextMenus.create({ id: "ul-media", title: "Download this media with Open Download Manager", contexts: ["video", "audio", "image"] });
-    chrome.contextMenus.create({ id: "ul-selection", title: "Download selected links with Open Download Manager", contexts: ["selection"] });
-    chrome.contextMenus.create({ id: "ul-page", title: "Download video from this page (Open Download Manager)", contexts: ["page", "frame"] });
+    chrome.contextMenus.create({ id: "ul-link", title: "Download with Open Download Accelerator", contexts: ["link"] });
+    chrome.contextMenus.create({ id: "ul-media", title: "Download this media with Open Download Accelerator", contexts: ["video", "audio", "image"] });
+    chrome.contextMenus.create({ id: "ul-selection", title: "Download selected links with Open Download Accelerator", contexts: ["selection"] });
+    chrome.contextMenus.create({ id: "ul-page", title: "Download video from this page (Open Download Accelerator)", contexts: ["page", "frame"] });
   });
-  // say hello to Open Download Manager right away: its "add the extension" window sees
+  // say hello to Open Download Accelerator right away: its "add the extension" window sees
   // the extension has been added (#13)
   native({ action: "ping" });
 });
@@ -149,19 +153,19 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const page = info.frameUrl || info.pageUrl || "";
   const results = [];
   if (info.menuItemId === "ul-link") {
-    results.push(await sendToOdm({ url: info.linkUrl, referer: page }));
+    results.push(await sendToOda({ url: info.linkUrl, referer: page }));
   } else if (info.menuItemId === "ul-media") {
     const src = info.srcUrl || "";
     // blob:/data:/missing sources cannot be fetched from outside the page:
     // let the site extractor find the real stream from the page instead
-    if (!validUrl(src)) results.push(await sendToOdm({ url: page, mode: "ytdlp" }));
-    else results.push(await sendToOdm({ url: src, referer: page }));
+    if (!validUrl(src)) results.push(await sendToOda({ url: page, mode: "ytdlp" }));
+    else results.push(await sendToOda({ url: src, referer: page }));
   } else if (info.menuItemId === "ul-selection") {
     const links = [...new Set(((info.selectionText || "").match(LINK_RE) || []).map(trimLink))].slice(0, 50);
-    if (!links.length) { notify("Open Download Manager", "No links found in the selected text."); return; }
-    for (const u of links) results.push(await sendToOdm({ url: u, referer: page }));
+    if (!links.length) { notify("Open Download Accelerator", "No links found in the selected text."); return; }
+    for (const u of links) results.push(await sendToOda({ url: u, referer: page }));
   } else if (info.menuItemId === "ul-page") {
-    results.push(await sendToOdm({ url: page, mode: "ytdlp" }));
+    results.push(await sendToOda({ url: page, mode: "ytdlp" }));
   }
   const bad = results.find((r) => !r.ok);
   if (bad) reportFailure(bad);
@@ -216,15 +220,15 @@ async function maybeCapture(item) {
   try { pathExt = extOf(new URL(url).pathname); } catch (e) { /* odd URL */ }
   if (!wanted.has(extOf(name)) && !wanted.has(pathExt)) return false;
 
-  // Hold the browser's copy while Open Download Manager checks it can really get the
+  // Hold the browser's copy while Open Download Accelerator checks it can really get the
   // file (some sites refuse anything but the browser). Never lose it.
   const paused = await tryCall(() => chrome.downloads.pause(item.id));
-  const res = await sendToOdm({ url, referer: item.referrer || "", filename: name, mode: "direct", verify: true });
+  const res = await sendToOda({ url, referer: item.referrer || "", filename: name, mode: "direct", verify: true });
   chrome.storage.session.set({ lastCapture: { url, name, ok: !!res.ok, error: res.error || "", status: res.status || 0, at: Date.now() } });
   if (!res.ok) {
     if (paused) await tryCall(() => chrome.downloads.resume(item.id));
     if (notConnected(res)) reportFailure(res);
-    else notify("Open Download Manager", "Open Download Manager couldn't download this file" +
+    else notify("Open Download Accelerator", "Open Download Accelerator couldn't download this file" +
                 (res.status ? " (the server said " + res.status + ")" : res.error ? " (" + res.error + ")" : "") +
                 ", so the browser kept the download.");
     return false;                                            // the browser keeps it
@@ -326,7 +330,7 @@ chrome.tabs.onRemoved.addListener((tabId) => { incognitoTabs.delete(tabId); clea
 // popup / page button <-> background
 // ---------------------------------------------------------------------
 // The picture heights the video on `url` is offered in, highest first (#9):
-// { ok: true, heights: [1080, 720, ...] } or { ok: false, error }. Open Download Manager
+// { ok: true, heights: [1080, 720, ...] } or { ok: false, error }. Open Download Accelerator
 // asks yt-dlp (nothing is downloaded); answers are kept for 10 minutes.
 async function qualitiesFor(url) {
   if (typeof url !== "string" || !/^https?:/i.test(url) || url.length > 16384) return { ok: false, error: "no page" };
@@ -335,9 +339,9 @@ async function qualitiesFor(url) {
     const c = (await chrome.storage.session.get(key))[key];
     if (c && Date.now() - c.at < 10 * 60 * 1000) return c.res;
   } catch (e) { /* no cache */ }
-  // the automated tests' sink: a fixed answer, nothing reaches Open Download Manager
-  const t = await chrome.storage.local.get({ __odm_test_sink: false, __odm_test_heights: null });
-  if (t.__odm_test_sink) return { ok: true, heights: t.__odm_test_heights || [1080, 720, 480, 360] };
+  // the automated tests' sink: a fixed answer, nothing reaches Open Download Accelerator
+  const t = await chrome.storage.local.get({ __oda_test_sink: false, __oda_test_heights: null });
+  if (t.__oda_test_sink) return { ok: true, heights: t.__oda_test_heights || [1080, 720, 480, 360] };
   const res = await native({ action: "formats", url, ua: navigator.userAgent, cookies: await cookiesFor(url) });
   const out = res && res.ok && Array.isArray(res.heights)
     ? { ok: true, heights: res.heights.filter((h) => Number.isInteger(h) && h >= 100 && h <= 10000) }
@@ -363,7 +367,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (sender.tab.incognito) { reply({ ok: false, error: "not available in private windows" }); return; }
         if (msg.type === "download") {
           const j = msg.job || {};
-          reply(await sendToOdm({ url: j.url, referer: j.referer, mode: j.mode, quality: j.quality }));
+          reply(await sendToOda({ url: j.url, referer: j.referer, mode: j.mode, quality: j.quality }));
         } else if (msg.type === "qualities") {
           reply(await qualitiesFor(sender.tab.url));     // only the page the button is on
         } else if (msg.type === "skip-next") {
@@ -379,7 +383,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       // the popup
       if (msg.type === "ping") reply(await native({ action: "ping" }));
       else if (msg.type === "open") reply(await native({ action: "open" }));
-      else if (msg.type === "download") reply(await sendToOdm(msg.job || {}));
+      else if (msg.type === "download") reply(await sendToOda(msg.job || {}));
       else if (msg.type === "media") reply(await mediaFor(msg.tabId));
       else if (msg.type === "qualities") reply(await qualitiesFor(msg.url));
       else reply({ ok: false, error: "unknown request" });

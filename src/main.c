@@ -1,21 +1,30 @@
 /*
- * Open Download Manager - command line front-end.
+ * Open Download Accelerator - command line front-end.
  *
- *   odm [options] URL [URL...]
- *   odm                 (interactive: paste links one after another)
+ *   oda [options] URL [URL...]
+ *   oda                 (interactive: paste links one after another)
  */
-#include "odm.h"
-#include <shellapi.h>
+#include "oda.h"
 #include <errno.h>
+#ifdef _WIN32
+#include <shellapi.h>
+#define ODA_GUI_LINE   "        oda-gui                   the window\n"
+#define ODA_PROXY_HELP "Windows proxy settings"
+#else
+#include <locale.h>
+#include <signal.h>
+#define ODA_GUI_LINE   ""
+#define ODA_PROXY_HELP "$https_proxy, $http_proxy"
+#endif
 
 static void usage(void)
 {
     printf(
         UL_NAME " " UL_VERSION " - fast multi-connection downloader\n"
         "\n"
-        "Usage:  odm [options] LINK [LINK...]\n"
-        "        odm                       interactive mode (paste links)\n"
-        "        odm-gui                   the window\n"
+        "Usage:  oda [options] LINK [LINK...]\n"
+        "        oda                       interactive mode (paste links)\n"
+        ODA_GUI_LINE
         "\n"
         "LINK can be an http/https/ftp file, an HLS stream (.m3u8), a video page\n"
         "(YouTube, Facebook, TikTok, X, Vimeo... via yt-dlp), a magnet: link or a\n"
@@ -38,7 +47,7 @@ static void usage(void)
         "  -r, --referer URL     set the Referer\n"
         "  -b, --cookie \"a=b\"    send cookies (only to the link's own site)\n"
         "      --cookies FILE    use a cookies.txt file (Netscape format)\n"
-        "  -x, --proxy HOST:PORT use a proxy (default: Windows proxy settings)\n"
+        "  -x, --proxy HOST:PORT use a proxy (default: " ODA_PROXY_HELP ")\n"
         "  -k, --insecure        do not verify TLS certificates\n"
         "  -R, --retries N       retries per connection (default 10)\n"
         "  -t, --timeout SEC     network timeout (default 30)\n"
@@ -46,8 +55,9 @@ static void usage(void)
         "      --direct          treat the link as a plain file (skip site detection)\n"
         "      --ytdlp           force the site extractor for this link\n"
         "      --ytdlp-args \"..\"  extra yt-dlp arguments\n"
-        "      --get-ytdlp       install / update yt-dlp next to odm.exe\n"
+        "      --get-ytdlp       install / update yt-dlp (for video sites)\n"
         "      --check-update    is there a newer version?\n"
+        "      --clean           delete what unfinished downloads left in DIR (asks first)\n"
         "      --install         connect it to Chrome / Edge / Brave\n"
         "      --uninstall       remove the browser connection\n"
         "  -h, --help            show this help\n"
@@ -56,6 +66,7 @@ static void usage(void)
         "Ctrl+C pauses a download; run the same command again to resume.\n");
 }
 
+#ifdef _WIN32
 static BOOL WINAPI ctrl_handler(DWORD type)
 {
     switch (type) {
@@ -72,6 +83,15 @@ static BOOL WINAPI ctrl_handler(DWORD type)
         return FALSE;
     }
 }
+#else
+/* Ctrl+C, "kill", a closed terminal: pause, so the state is saved. Idle or the 2nd time: quit */
+static void on_signal(int sig)
+{
+    if (g_busy && !g_abort) { InterlockedExchange(&g_abort, 1); return; }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+#endif
 
 /* one link with its own copy of the settings */
 static int run_one(const ul_config *base, const char *link, const char *out_name)
@@ -86,6 +106,54 @@ static int run_one(const ul_config *base, const char *link, const char *out_name
     task_free(t);
     cfg_free(cfg);
     return rc;
+}
+
+/* --clean: the unfinished data in the download folder and its sub-folders by type */
+static int clean_up(const ul_config *cfg)
+{
+    work_item *v = NULL;
+    int n = 0, busy = 0, failed = 0;
+    int64_t all = 0;
+    char s[32];
+    for (int c = -1; c < UL_NCATS; c++) {
+        char *d = c < 0 ? xstrdup(cfg->out_dir) : path_join(cfg->out_dir, category_name(c));
+        n = work_list(d, &v, n);
+        free(d);
+    }
+    for (int i = 0; i < n; i++) {
+        if (v[i].busy) { busy++; continue; }
+        int seen = 0;
+        int64_t sum = 0;
+        for (int k = 0; k < n; k++) {
+            if (v[k].busy || _stricmp(v[i].stem, v[k].stem) != 0) continue;
+            if (k < i) seen = 1;
+            if (v[k].size > 0) sum += v[k].size;
+        }
+        if (seen) continue;
+        if (!all) ul_log(LOG_HEAD, "Unfinished downloads in %s:", cfg->out_dir);
+        ul_log(LOG_INFO, "  %s  (%s)", v[i].stem, fmt_size(sum, s, sizeof s));
+        all += sum ? sum : 1;
+    }
+    if (busy) ul_log(LOG_DIM, "A download that is running right now is left alone.");
+    if (!all) ul_log(LOG_OK, "Nothing to clean up in %s", cfg->out_dir);
+    else {
+        printf("Delete this? They would start from the beginning again. [y/N] ");
+        fflush(stdout);
+        char *a = con_read_line(), *t = a ? str_trim(a) : NULL;
+        if (t && (!_stricmp(t, "y") || !_stricmp(t, "yes"))) {
+            for (int i = 0; i < n; i++) {
+                if (v[i].busy) continue;
+                if (work_remove(&v[i]) != 0) { ul_log(LOG_ERR, "could not delete %s", v[i].path); failed = 1; }
+                char *o = work_outside(v[i].path);
+                work_tidy(o);
+                free(o);
+            }
+            if (!failed) ul_log(LOG_OK, "%s freed.", fmt_size(all, s, sizeof s));
+        } else ul_log(LOG_INFO, "Nothing was deleted.");
+        free(a);
+    }
+    work_list_free(v, n);
+    return failed;
 }
 
 static void interactive(ul_config *cfg)
@@ -151,9 +219,11 @@ static int run_job(ul_config *cfg, const char *job)
     if (lr != 0) { ul_log(LOG_ERR, "invalid job file: %s", job); return 1; }   /* left untouched */
     file_delete(job);                       /* one-shot hand-over file */
     if (!cfg->out_dir) cfg->out_dir = downloads_dir();
+#ifdef _WIN32
     wchar_t *title = u8_to_w(url);
     SetConsoleTitleW(title);
     free(title);
+#endif
     ul_log(LOG_HEAD, "%s %s", UL_NAME, UL_VERSION);
     int rc = run_one(cfg, url, NULL);
     if (job_cookie_file_is_temp(cfg->cookie_file)) file_delete(cfg->cookie_file);
@@ -221,6 +291,7 @@ static int read_url_file(const char *path, char ***urls, int *n)
     return 0;
 }
 
+#ifdef _WIN32
 int main(void)
 {
     int argc = 0;
@@ -228,19 +299,34 @@ int main(void)
     char **argv = xcalloc((size_t)argc + 1, sizeof(char *));
     for (int i = 0; i < argc; i++) argv[i] = w_to_u8(wargv[i]);
     LocalFree(wargv);
+#else
+int main(int argc, char **args)
+{
+    char **argv = xcalloc((size_t)argc + 1, sizeof(char *));
+    for (int i = 0; i < argc; i++) argv[i] = xstrdup(args[i]);
+    signal(SIGPIPE, SIG_IGN);
+    setlocale(LC_CTYPE, "C.UTF-8");         /* capital and small letters of every alphabet */
+#endif
 
     /* started by Chrome / Edge as the extension's native messaging host */
     if (argc >= 2 && str_istarts(argv[1], "chrome-extension://")) return native_host_main();
 
     con_init();
+#ifdef _WIN32
     SetConsoleCtrlHandler(NULL, FALSE);     /* a parent may have disabled Ctrl+C for us */
     SetConsoleCtrlHandler(ctrl_handler, TRUE);
+#else
+    static const int sigs[] = { SIGINT, SIGTERM, SIGHUP };
+    struct sigaction sa = { .sa_handler = on_signal, .sa_flags = SA_RESTART }, was;
+    for (int i = 0; i < 3; i++)             /* what "nohup" or a script's "&" has switched off stays off */
+        if (sigaction(sigs[i], NULL, &was) == 0 && was.sa_handler != SIG_IGN) sigaction(sigs[i], &sa, NULL);
+#endif
 
     ul_config cfg;
     cfg_defaults(&cfg);
     char **urls = NULL;
     char *job = NULL;
-    int nurls = 0, get_ytdlp = 0, only_urls = 0, install = -1;
+    int nurls = 0, get_ytdlp = 0, clean = 0, only_urls = 0, install = -1;
 
     for (int i = 1; i < argc; i++) {
         char *a = argv[i];
@@ -257,7 +343,7 @@ int main(void)
         /* a switch never takes "=value": "--insecure=0" must not switch it ON */
         static const char *switches[] = { "-h", "--help", "-v", "--version", "-k", "--insecure", "--playlist",
                                           "--overwrite", "--direct", "--ytdlp", "--get-ytdlp", "--install",
-                                          "--uninstall", "--categories", "--check-update" };
+                                          "--uninstall", "--categories", "--check-update", "--clean" };
         for (size_t k = 0; eq && k < sizeof switches / sizeof *switches; k++)
             if (!strcmp(a, switches[k])) { ul_log(LOG_ERR, "option %s does not take a value", a); return 1; }
         if (OPT("-h", "--help")) { usage(); return 0; }
@@ -289,12 +375,12 @@ int main(void)
             char err[300];
             int r = release_check(&rel, err, sizeof err);
             if (r > 0) {
-                ul_log(LOG_OK, "Open Download Manager %s is available (you have %s): %s", rel.version, UL_VERSION,
+                ul_log(LOG_OK, "Open Download Accelerator %s is available (you have %s): %s", rel.version, UL_VERSION,
                        rel.page[0] ? rel.page : "https://github.com/md-muqtadir-fuad/odm/releases");
                 if (rel.setup_url[0]) ul_log(LOG_DIM, "  setup: %s", rel.setup_url);
             } else if (r == 0) {
                 if (rel.version[0]) ul_log(LOG_OK, "You have the latest version (%s).", UL_VERSION);
-                else ul_log(LOG_OK, "No Open Download Manager release has been published yet (you have %s).", UL_VERSION);
+                else ul_log(LOG_OK, "No Open Download Accelerator release has been published yet (you have %s).", UL_VERSION);
             } else {
                 ul_log(LOG_ERR, "Could not check for updates: %s", err);
             }
@@ -325,10 +411,11 @@ int main(void)
         else if (!strcmp(a, "--ytdlp"))      { cfg.force_ytdlp = 1; cfg.force_direct = 0; }
         else if (!strcmp(a, "--ytdlp-args")) set_str(&cfg.ytdlp_args, need_value(argc, argv, &i, eq, a));
         else if (!strcmp(a, "--get-ytdlp"))  get_ytdlp = 1;
+        else if (!strcmp(a, "--clean"))      clean = 1;
         else if (!strcmp(a, "--install"))    install = 0;
         else if (!strcmp(a, "--uninstall"))  install = 1;
         else if (!strcmp(a, "--job"))        set_str(&job, need_value(argc, argv, &i, eq, a));
-        else { ul_log(LOG_ERR, "unknown option %s (see odm --help)", a); return 1; }
+        else { ul_log(LOG_ERR, "unknown option %s (see oda --help)", a); return 1; }
 #undef OPT
     }
     if (cfg.retries < 0) cfg.retries = 0;
@@ -342,8 +429,9 @@ int main(void)
         return jr;
     }
 
-    int interactive_mode = nurls == 0 && !get_ytdlp;
+    int interactive_mode = nurls == 0 && !get_ytdlp && !clean;
     if (!cfg.out_dir) cfg.out_dir = interactive_mode ? downloads_dir() : xstrdup(".");
+    if (clean) return clean_up(&cfg);
     if (dir_create(cfg.out_dir) != 0) { ul_log(LOG_ERR, "cannot create folder %s", cfg.out_dir); return 1; }
     if (cfg.out_name && nurls > 1) {
         ul_log(LOG_WARN, "-o is ignored when downloading several links");

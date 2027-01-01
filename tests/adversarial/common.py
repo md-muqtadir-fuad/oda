@@ -1,4 +1,4 @@
-"""Shared helpers for the Open Download Manager adversarial tests (python -I)."""
+"""Shared helpers for the Open Download Accelerator adversarial tests (python -I)."""
 import hashlib
 import os
 import random
@@ -10,17 +10,22 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADV = os.path.dirname(HERE)
+sys.path.insert(0, ADV)
+import oskit  # noqa: E402
+
 SCRATCH = os.path.dirname(ADV)
 SNAP = os.path.join(SCRATCH, "review-v1")
-EXE = os.environ.get("ODM_EXE", os.path.join(SNAP, "odm.exe"))
+EXE = os.environ.get("ODA_EXE", os.path.join(SNAP, oskit.prog("oda")))
 RUNS = os.path.join(ADV, "runs")
-# every Open Download Manager these tests start (also the native host) keeps its data here,
-# never in the real %APPDATA%\Open Download Manager
-os.environ.setdefault("ODM_DATA", os.path.join(RUNS, "_data"))
+# every Open Download Accelerator these tests start (also the native host) keeps its data here,
+# never in the real %APPDATA%\Open Download Accelerator
+os.environ.setdefault("ODA_DATA", os.path.join(RUNS, "_data"))
+for _v in ("DISPLAY", "WAYLAND_DISPLAY"):      # Linux: no terminal windows of the native host
+    os.environ.pop(_v, None)
 
 
 def ulvid(urls, ext="mp4", vext=None, aext=None, headers=None, aheaders=None, title="video", vid="id"):
-    """One line of Open Download Manager's yt-dlp --print template (ULVID2): tab-separated
+    """One line of Open Download Accelerator's yt-dlp --print template (ULVID2): tab-separated
     JSON values; a missing value is NA, as yt-dlp prints it."""
     import json
 
@@ -66,7 +71,7 @@ class Server:
 
 def fresh_dir(name):
     d = os.path.join(RUNS, name)
-    shutil.rmtree("\\\\?\\" + d, ignore_errors=True)      # \\?\ so long paths go too
+    shutil.rmtree(oskit.long_path(d), ignore_errors=True)
     os.makedirs(d)
     return d
 

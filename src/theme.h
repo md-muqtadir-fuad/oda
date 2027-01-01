@@ -1,5 +1,5 @@
 /*
- * Open Download Manager window - dark and light theme (#20).
+ * Open Download Accelerator window - dark and light theme (#20).
  *
  * Windows draws menus, scroll bars, push buttons, boxes and the title bar
  * dark itself (Windows 10 1809+; older versions keep them light). What it

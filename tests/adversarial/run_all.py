@@ -1,6 +1,6 @@
-"""Run every Open Download Manager adversarial suite against one binary.
+"""Run every Open Download Accelerator adversarial suite against one binary.
 
-python -I run_all.py <path\\to\\odm.exe> [--v2]
+python -I run_all.py <path\\to\\oda.exe> [--v2]
   --v2 adds the suites that need the v2 code (redirect/cookie scoping, --job, native host, long paths).
 Each suite prints PASS/FAIL lines; FAIL = defect reproduced (see the detail column).
 """
@@ -16,7 +16,7 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(2)
-    env = dict(os.environ, ODM_EXE=os.path.abspath(sys.argv[1]), PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, ODA_EXE=os.path.abspath(sys.argv[1]), PYTHONIOENCODING="utf-8")
     suites = SUITES + (V2_SUITES if "--v2" in sys.argv else [])
     for s in suites:
         print("=== %s" % s, flush=True)

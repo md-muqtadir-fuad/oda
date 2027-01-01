@@ -9,8 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *  # noqa
 
 
-def LP(p):
-    return "\\\\?\\" + p
+LP = oskit.long_path
 
 
 def main():

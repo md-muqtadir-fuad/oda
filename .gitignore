@@ -3,8 +3,10 @@
 *.res
 *.o
 *.obj
+/build/
 
-# Written by "odm --install" (contains this machine's path)
+# Written by "oda --install" (contains this machine's path)
+oda-host.json
 odm-host.json
 uloader-host.json
 

@@ -1,25 +1,31 @@
 # Third-party notices
 
-Open Download Manager's own code (everything in this repository) is under the
+Open Download Accelerator's own code (everything in this repository) is under the
 [PolyForm Noncommercial License 1.0.0](LICENSE).
 
-The installer can also include three separate programs. Open Download Manager starts
+The installer can also include three separate programs. Open Download Accelerator starts
 them as separate processes and talks to them only through their command
-line; they are not linked into Open Download Manager and are not covered by Open Download Manager's
+line; they are not linked into Open Download Accelerator and are not covered by Open Download Accelerator's
 license. **Each keeps its own license, printed below or linked**, and
 whoever receives them from us receives these rights too, including
 commercial use where their license allows it.
 
-| Program | What Open Download Manager uses it for | License |
+| Program | What Open Download Accelerator uses it for | License |
 |---|---|---|
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | finding the video links on YouTube and 1800+ other sites | The Unlicense (public domain) |
 | [FFmpeg](https://ffmpeg.org) | joining separate video and audio streams, converting HLS streams to MP4 | GNU LGPL version 2.1 or later (a small build made by `installer/build-ffmpeg.sh`) |
 | [Deno](https://deno.com) | the JavaScript runtime yt-dlp needs to read YouTube in full quality | MIT |
 
 The installer's *Components* page lets you leave any of them out.
-Open Download Manager also finds them on your `PATH` or next to `odm.exe` if you
+Open Download Accelerator also finds them on your `PATH` or next to `oda.exe` if you
 install them yourself (for example `winget install Gyan.FFmpeg` and
-`winget install DenoLand.Deno`; `odm --get-ytdlp` downloads yt-dlp).
+`winget install DenoLand.Deno`; `oda --get-ytdlp` downloads yt-dlp).
+
+**Linux:** the program file `oda` contains two libraries: [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6
+(Apache License 2.0, unchanged) for https, and, in the files of a release, the C library
+[musl](https://musl.libc.org) (MIT). Their licenses are in
+[installer/linux-third-party.txt](installer/linux-third-party.txt), which is in every Linux archive as
+`THIRD-PARTY.txt`. The Linux archives do not contain yt-dlp, FFmpeg or Deno.
 
 ---
 
@@ -61,9 +67,9 @@ their own licenses; see the yt-dlp repository for the full list.
 
 FFmpeg is Copyright (c) 2000-2026 the FFmpeg developers.
 
-The `ffmpeg.exe` included is a small build made for Open Download Manager by
+The `ffmpeg.exe` included is a small build made for Open Download Accelerator by
 [installer/build-ffmpeg.sh](installer/build-ffmpeg.sh): only the
-containers, parsers and a few audio decoders Open Download Manager's stream copy needs.
+containers, parsers and a few audio decoders Open Download Accelerator's stream copy needs.
 It is built without `--enable-gpl`, `--enable-version3` or
 `--enable-nonfree`, so it is licensed under the **GNU Lesser General
 Public License, version 2.1 or later**:

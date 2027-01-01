@@ -1,6 +1,6 @@
 """Download speed benchmark (#17): time to finish, connections opened and requests per file.
 
-    python -I tests/bench.py odm.exe [other.exe ...] [-k SCENARIO] [-n RUNS] [-c CONNECTIONS]
+    python -I tests/bench.py oda.exe [other.exe ...] [-k SCENARIO] [-n RUNS] [-c CONNECTIONS]
 
 A local server imitates a distant one:
   * every new connection costs round trips before it answers (1 for TCP, 2 more with TLS), every request one;
@@ -133,8 +133,10 @@ def main():
         else: exes.append(os.path.abspath(a))
     if not exes:
         sys.exit(__doc__)
-    work = tempfile.mkdtemp(prefix="odm-bench-")
-    env = dict(os.environ, ODM_DATA=os.path.join(work, "data"), ULOADER_DATA=os.path.join(work, "data"))
+    work = tempfile.mkdtemp(prefix="oda-bench-")
+    env = dict(os.environ)
+    for name in ("ODA_DATA", "ODM_DATA", "ULOADER_DATA"):        # the others: for comparing with an older version
+        env[name] = os.path.join(work, "data")
     block = random.Random(17).getrandbits(8 * MB).to_bytes(MB, "little")
     bad = 0
     print("%-8s %-28s %8s %8s %6s %9s %8s" % ("", "", "seconds", "spread", "conns", "requests", "extra MB"))

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds the small FFmpeg that the setup includes: installer/bin/ffmpeg.exe (#12).
 #
-# Open Download Manager uses FFmpeg only to join a video and an audio stream and to turn
+# Open Download Accelerator uses FFmpeg only to join a video and an audio stream and to turn
 # an HLS (MPEG-TS) stream into MP4, always with stream copy (-c copy). So this
 # build has no video codecs, no encoders, no network and no devices - only the
-# containers Open Download Manager reads and writes, the parsers and bitstream filters stream
+# containers Open Download Accelerator reads and writes, the parsers and bitstream filters stream
 # copy needs, and file input/output. The few audio decoders are there because
 # in MPEG-TS FFmpeg must decode a little audio to learn its sample rate and
 # channels, even for stream copy. About 3 MB instead of 217 MB.

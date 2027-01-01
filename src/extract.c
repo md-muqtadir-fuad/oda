@@ -1,12 +1,12 @@
 /*
- * Open Download Manager - video sites (YouTube, Facebook, TikTok, ... 1800+ sites).
+ * Open Download Accelerator - video sites (YouTube, Facebook, TikTok, ... 1800+ sites).
  *
  * Every site hides its video links differently and changes them often, so
  * the link discovery is delegated to yt-dlp (which is maintained daily).
  * yt-dlp is only asked for the direct media URLs; the actual transfer is
- * done by Open Download Manager's own multi-connection engine.
+ * done by Open Download Accelerator's own multi-connection engine.
  */
-#include "odm.h"
+#include "oda.h"
 #include <time.h>
 
 static const char *VIDEO_SITES[] = {
@@ -156,7 +156,7 @@ static char *ytdlp_command(const char *exe, const ul_config *cfg, const char *ur
     cmd_append_arg(&cmd, "-f");
     cmd_append_arg(&cmd, fmt);
     /* YouTube needs a JavaScript runtime. Hand yt-dlp the Deno we can find
-       (next to Open Download Manager, on PATH, or installed after we started) */
+       (next to Open Download Accelerator, on PATH, or installed after we started) */
     char *deno = find_tool("deno.exe");
     if (deno) {
         char *rt = xasprintf("deno:%s", deno);
@@ -245,20 +245,20 @@ static void diag_report(ul_task *t, const yt_diag *d, int code)
     for (int i = 0; i < d->nwarn; i++) tlog(t, LOG_DIM, "  yt-dlp warning: %s", d->warn[i]);
     if (d->need_js)
         tlog(t, LOG_INFO, "  -> YouTube needs a JavaScript runtime for yt-dlp. Install Deno once:\n"
-                          "     winget install DenoLand.Deno   (or put deno.exe next to odm.exe), then restart Open Download Manager.");
+                          "     " UL_DENO_HOW "   (or put " UL_DENO_FILE "), then restart Open Download Accelerator.");
     if (d->js_failed)
         tlog(t, LOG_INFO, "  -> YouTube changed something this yt-dlp does not know yet. Update yt-dlp\n"
-                          "     (Settings > Install / update yt-dlp, or odm --get-ytdlp) and try again.");
+                          "     (" UL_YTDLP_HOW ") and try again.");
     if (d->need_login)
         tlog(t, LOG_INFO, "  -> The site wants you signed in: send the link from the browser extension\n"
-                          "     (right-click > Download with Open Download Manager) so your login cookies come along.");
+                          "     (right-click > Download with Open Download Accelerator) so your login cookies come along.");
     if (d->no_format && !d->need_js && !d->js_failed && !d->need_login)
         tlog(t, LOG_INFO, "  -> yt-dlp got no downloadable formats. Usually the fix is to update yt-dlp\n"
-                          "     (Settings > Install / update yt-dlp) and to install Deno: winget install DenoLand.Deno");
+                          "     (" UL_YTDLP_HOW ") and to install Deno: " UL_DENO_HOW);
     if (d->geo) tlog(t, LOG_INFO, "  -> The video may be blocked in your country.");
     if (d->unsupported) tlog(t, LOG_INFO, "  -> yt-dlp does not know this site or page.");
     if (!d->need_js && !d->js_failed && !d->need_login && !d->no_format && !d->geo && !d->unsupported)
-        tlog(t, LOG_INFO, "  Tip: update yt-dlp (Settings > Install / update yt-dlp, or odm --get-ytdlp).");
+        tlog(t, LOG_INFO, "  Tip: update yt-dlp (" UL_YTDLP_HOW ").");
 }
 
 /* yt-dlp may print anything it likes; only keep plain extension words */
@@ -347,7 +347,7 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
     char *exe = find_tool("yt-dlp.exe");
     if (!exe) {
         tlog(t, LOG_ERR, "this link needs the site extractor (yt-dlp), which is not installed.");
-        tlog(t, LOG_INFO, "  Install it once with:   odm --get-ytdlp   (or the button in the Open Download Manager window)");
+        tlog(t, LOG_INFO, "  Install it once with:   oda --get-ytdlp   (or the button in the Open Download Accelerator window)");
         return 1;
     }
     char *ffmpeg = find_tool("ffmpeg.exe");
@@ -447,10 +447,10 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
     /* found something, but yt-dlp warned that YouTube formats are limited */
     if (diag.need_js)
         tlog(t, LOG_WARN, "yt-dlp has no JavaScript runtime, so YouTube offers fewer/lower formats. "
-                          "Install Deno for full quality: winget install DenoLand.Deno");
+                          "Install Deno for full quality: " UL_DENO_HOW);
     else if (diag.js_failed)
         tlog(t, LOG_WARN, "YouTube changed something this yt-dlp does not know yet: some qualities may be missing, or "
-                          "the download may be refused (403). A newer yt-dlp usually helps (Settings > Install / update yt-dlp).");
+                          "the download may be refused (403). A newer yt-dlp usually helps (" UL_YTDLP_HOW ").");
     if (n > 1) tlog(t, LOG_INFO, "Playlist: %d videos", n);
 
     int failures = 0, rc = 0;
@@ -495,8 +495,14 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
             rc = download_url(s, cfg, it->urls[0], final, &it->hd, chunk, 0);
         } else {
             char *stem = path_strip_ext(final);
+            /* to be merged: unfinished data. Without ffmpeg, or when an earlier merge failed, two files
+               next to the others. */
             char *vpath = xasprintf("%s.f-video.%s", stem, it->vext);
             char *apath = xasprintf("%s.f-audio.%s", stem, it->aext);
+            for (int k = 0; k < 2 && ffmpeg; k++) {
+                char **p = k ? &apath : &vpath, *w = file_exists(*p) ? NULL : work_base(*p);
+                if (w) { free(*p); *p = w; }
+            }
             task_set_stage(t, "%s", "video stream");
             int scan = cfg->scan;
             if (ffmpeg) cfg->scan = 0;               /* the merged file is checked instead */
@@ -521,6 +527,11 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
                         rc = task_scan(t, cfg, final, it->urls[0]);
                     } else {
                         if (!task_aborted(t)) {
+                            for (int k = 0; k < 2; k++) {
+                                char **p = k ? &apath : &vpath, *o = work_outside(*p);
+                                if (strcmp(o, *p) != 0 && file_rename(*p, o) == 0) { char *x = *p; *p = o; o = x; }
+                                free(o);
+                            }
                             task_scan(t, cfg, vpath, it->urls[0]);
                             task_scan(t, cfg, apath, it->urls[1]);
                         }
@@ -528,7 +539,8 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
                         rc = task_aborted(t) ? 2 : 1;
                     }
                 } else {
-                    tlog(t, LOG_WARN, "ffmpeg not found - video and audio were saved as separate files.");
+                    tlog(t, LOG_WARN, "This site sends picture and sound separately: saved as two files. "
+                                      "To get one file, install ffmpeg (" UL_FFMPEG_HOW ") and download it again.");
                 }
             }
             task_set_stage(t, "%s", "");
@@ -536,6 +548,7 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
             free(vpath);
             free(apath);
         }
+        work_tidy(final);
         free(final);
         if (rc == 2) break;
         if (rc != 0) failures++;
@@ -547,7 +560,7 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
     return failures ? 1 : 0;
 }
 
-/* Download (or update) yt-dlp.exe next to odm.exe. */
+/* Download (or update) yt-dlp.exe next to oda.exe. */
 int ytdlp_heights(const ul_config *cfg, const char *url, int *heights, int max, const ul_task *t,
                   char *err, size_t errlen)
 {
@@ -638,15 +651,24 @@ int ytdlp_install(http_session *s, ul_config *cfg)
         if (r < 0 && task_aborted(t)) return 2;                  /* stopped, not failed */
         return r >= 0 ? 0 : 1;
     }
-    char *dir = exe_dir();
+    char *dir = tools_dir();
+#ifdef _WIN32
     char *dest = path_join(dir, "yt-dlp.exe");
+#else
+    char *dest = path_join(dir, "yt-dlp");
+#endif
+    char *from = xasprintf("https://github.com/yt-dlp/yt-dlp/releases/latest/download/%s", ytdlp_asset());
     free(dir);
     tlog(t, LOG_INFO, "Downloading yt-dlp (the site extractor)...");
     int saved = cfg->overwrite;
     cfg->overwrite = 1;
-    int r = download_url(s, cfg, "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
-                         dest, NULL, 0, 0);
+    int r = download_url(s, cfg, from, dest, NULL, 0, 0);
     cfg->overwrite = saved;
+    free(from);
+    if (r == 0 && make_executable(dest) != 0) {
+        tlog(t, LOG_ERR, "cannot make %s executable", dest);
+        r = 1;
+    }
     if (r == 0) tlog(t, LOG_OK, "yt-dlp installed: %s", dest);
     free(dest);
     return r;

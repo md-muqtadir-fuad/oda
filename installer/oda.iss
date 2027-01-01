@@ -1,11 +1,11 @@
-; Open Download Manager setup program (Inno Setup 6).  Build it with build-installer.bat,
-; which builds Open Download Manager, collects the helper programs into bin\ and runs ISCC.
+; Open Download Accelerator setup program (Inno Setup 6).  Build it with build-installer.bat,
+; which builds Open Download Accelerator, collects the helper programs into bin\ and runs ISCC.
 ;
 ; I agree -> components -> options -> Install, for the current user only
 ; (no administrator rights), with yt-dlp, FFmpeg and Deno as optional parts.
 
-#define AppName      "Open Download Manager"
-#define AppVersion   "1.4.0"
+#define AppName      "Open Download Accelerator"
+#define AppVersion   "1.5.0"
 #define AppPublisher "Md. Muqtadir Fuad"
 #define AppURL       "https://github.com/md-muqtadir-fuad/odm"
 
@@ -28,19 +28,21 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 LicenseFile=out\license.txt
 OutputDir=out
-OutputBaseFilename=Open-Download-Manager-Setup-{#AppVersion}
+OutputBaseFilename=Open-Download-Accelerator-Setup-{#AppVersion}
 SetupIconFile=..\src\gui.ico
-WizardSmallImageFile=..\docs\icon.png
-UninstallDisplayIcon={app}\odm-gui.exe
+; made by build-pictures.py; transparent, so on white like the rest of the page
+WizardSmallImageFile=pictures\corner-*.png
+WizardImageFile=pictures\side-*.png
+UninstallDisplayIcon={app}\oda-gui.exe
 UninstallDisplayName={#AppName}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-; the window holds this mutex: setup and uninstall ask to close Open Download Manager first
-; (ULoader...: its name up to version 1.3.0)
-AppMutex=OpenDownloadManagerSingleInstance,ULoaderWindowSingleInstance
+; the window holds this mutex: setup and uninstall ask to close Open Download Accelerator first
+; (the others: its name in version 1.4.0 and up to version 1.3.0)
+AppMutex=OpenDownloadAcceleratorSingleInstance,OpenDownloadManagerSingleInstance,ULoaderWindowSingleInstance
 CloseApplications=yes
 VersionInfoVersion={#AppVersion}.0
 
@@ -49,7 +51,7 @@ Name: "full";   Description: "Everything (recommended)"
 Name: "custom"; Description: "Choose what to install"; Flags: iscustom
 
 [Components]
-Name: "main";   Description: "Open Download Manager (window, command line and browser extension)"; Types: full custom; Flags: fixed
+Name: "main";   Description: "Open Download Accelerator (window, command line and browser extension)"; Types: full custom; Flags: fixed
 #if HaveYtdlp
 Name: "ytdlp";  Description: "yt-dlp - videos from YouTube, Facebook, TikTok and 1800+ sites"; Types: full
 #endif
@@ -61,21 +63,26 @@ Name: "deno";   Description: "Deno - lets yt-dlp read YouTube in full quality"; 
 #endif
 
 [Tasks]
-Name: "browser";     Description: "Connect Open Download Manager to Chrome, Edge and Brave"
+Name: "browser";     Description: "Connect Open Download Accelerator to Chrome, Edge and Brave"
 Name: "desktopicon"; Description: "Create a desktop icon"; Flags: unchecked
-Name: "autostart";   Description: "Start Open Download Manager with Windows (in the notification area)"; Flags: unchecked
+Name: "autostart";   Description: "Start Open Download Accelerator with Windows (in the notification area)"; Flags: unchecked
 
 [InstallDelete]
-; up to version 1.3.0 the program was called U-loader. An update stays in the folder
-; it was installed in (the browser loads the extension from there); these get new names.
+; The program was called Open Download Manager in version 1.4.0 and U-loader before that.
+; An update stays in the folder it was installed in (the browser loads the extension from
+; there); these get new names.
+Type: files; Name: "{app}\odm-gui.exe"
+Type: files; Name: "{app}\odm.exe"
+Type: files; Name: "{autoprograms}\Open Download Manager.lnk"
+Type: files; Name: "{autodesktop}\Open Download Manager.lnk"
 Type: files; Name: "{app}\uloader-gui.exe"
 Type: files; Name: "{app}\uloader.exe"
 Type: files; Name: "{autoprograms}\U-loader.lnk"
 Type: files; Name: "{autodesktop}\U-loader.lnk"
 
 [Files]
-Source: "..\odm-gui.exe";         DestDir: "{app}"; Components: main; Flags: ignoreversion
-Source: "..\odm.exe";             DestDir: "{app}"; Components: main; Flags: ignoreversion
+Source: "..\oda-gui.exe";         DestDir: "{app}"; Components: main; Flags: ignoreversion
+Source: "..\oda.exe";             DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "..\extension\*";             DestDir: "{app}\extension"; Components: main; Flags: ignoreversion recursesubdirs
 Source: "..\LICENSE";                 DestDir: "{app}"; DestName: "LICENSE.txt"; Components: main
 Source: "..\THIRD_PARTY_NOTICES.md";  DestDir: "{app}"; Components: main
@@ -93,34 +100,43 @@ Source: "bin\deno.exe";               DestDir: "{app}"; Components: deno; Flags:
 #endif
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\odm-gui.exe"
-Name: "{autodesktop}\{#AppName}";  Filename: "{app}\odm-gui.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\oda-gui.exe"
+Name: "{autodesktop}\{#AppName}";  Filename: "{app}\oda-gui.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "U-loader"; Flags: deletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Open Download Manager"; Flags: deletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; \
-    ValueData: """{app}\odm-gui.exe"" --tray"; Tasks: autostart; Flags: uninsdeletevalue
+    ValueData: """{app}\oda-gui.exe"" --tray"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 ; native messaging registration for the browser extension (per user)
-Filename: "{app}\odm.exe"; Parameters: "--install"; Tasks: browser; Flags: runhidden; \
-    StatusMsg: "Connecting Open Download Manager to your browsers..."
-; Open Download Manager then shows how to add its browser extension (it cannot be added by a program)
-Filename: "{app}\odm-gui.exe"; Description: "Start Open Download Manager and add it to your browser"; Flags: postinstall nowait skipifsilent
-; a silent update started by Open Download Manager itself (/RESTARTAPP) starts it again, in the tray with /TRAY
-Filename: "{app}\odm-gui.exe"; Flags: nowait; Check: RestartApp(False)
-Filename: "{app}\odm-gui.exe"; Parameters: "--tray"; Flags: nowait; Check: RestartApp(True)
+Filename: "{app}\oda.exe"; Parameters: "--install"; Tasks: browser; Flags: runhidden; \
+    StatusMsg: "Connecting Open Download Accelerator to your browsers..."
+; connected from the window's settings or by hand before it had this name: connect again, its program file is new
+Filename: "{app}\oda.exe"; Parameters: "--install"; Tasks: not browser; Flags: runhidden; Check: WasConnected
+; Open Download Accelerator then shows how to add its browser extension (it cannot be added by a program)
+Filename: "{app}\oda-gui.exe"; Description: "Start Open Download Accelerator and add it to your browser"; Flags: postinstall nowait skipifsilent
+; a silent update started by Open Download Accelerator itself (/RESTARTAPP) starts it again, in the tray with /TRAY
+Filename: "{app}\oda-gui.exe"; Flags: nowait; Check: RestartApp(False)
+Filename: "{app}\oda-gui.exe"; Parameters: "--tray"; Flags: nowait; Check: RestartApp(True)
 
 [UninstallRun]
-Filename: "{app}\odm.exe"; Parameters: "--uninstall"; Flags: runhidden; RunOnceId: "DisconnectBrowsers"
+Filename: "{app}\oda.exe"; Parameters: "--uninstall"; Flags: runhidden; RunOnceId: "DisconnectBrowsers"
 
 [UninstallDelete]
-; written by "odm --install"; the downloads and %APPDATA%\Open Download Manager are kept
+; written by "oda --install"; the downloads and %APPDATA%\Open Download Accelerator are kept
+Type: files; Name: "{app}\oda-host.json"
 Type: files; Name: "{app}\odm-host.json"
 Type: files; Name: "{app}\uloader-host.json"
 
 [Code]
-{ Open Download Manager runs the setup of an update with /VERYSILENT /RESTARTAPP [/TRAY]
+function WasConnected: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\odm-host.json')) or FileExists(ExpandConstant('{app}\uloader-host.json'));
+end;
+
+{ Open Download Accelerator runs the setup of an update with /VERYSILENT /RESTARTAPP [/TRAY]
   and closes; the setup then starts it again the way it was. }
 function HasParam(const Name: String): Boolean;
 var

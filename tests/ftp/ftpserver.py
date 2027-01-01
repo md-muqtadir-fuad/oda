@@ -1,4 +1,4 @@
-"""Misbehaving FTP test server for Open Download Manager (Python 3.8, stdlib only).
+"""Misbehaving FTP test server for Open Download Accelerator (Python 3.8, stdlib only).
 
     python -I ftpserver.py --root DIR [--port 0] [switches]
 
@@ -27,7 +27,7 @@ STATE = {"conns": 0, "active": 0, "peak": 0, "logged_in_peak": 0, "logged_in": 0
 LOGF = None
 
 MULTI_GREETING = [
-    "220-Welcome to the Open Download Manager test FTP server.",
+    "220-Welcome to the Open Download Accelerator test FTP server.",
     "220-",
     " 220 this indented line must not end the reply",
     "230 a line with another code must not end it either",
@@ -136,7 +136,7 @@ class Handler(socketserver.BaseRequestHandler):
                     time.sleep(A.slow_reply)
                 self.raw("\r\n".join(MULTI_GREETING) + "\r\n")
             else:
-                self.reply(220, "Open Download Manager test FTP server ready.")
+                self.reply(220, "Open Download Accelerator test FTP server ready.")
             while True:
                 line = self.readline()
                 if line is None:

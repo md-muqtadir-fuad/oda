@@ -12,7 +12,7 @@ import uitest as U  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-EXE = os.path.join(HERE, "build", "odm-gui.exe")
+EXE = os.path.join(HERE, "build", "oda-gui.exe")
 FIX = os.path.abspath(os.path.join(HERE, "..", "fixture"))
 T = os.path.join(HERE, "t2")
 DATA, OUT, JOBS, SHOTS = (os.path.join(T, d) for d in ("data", "out", "jobs", "shots"))
@@ -70,7 +70,7 @@ def main():
                             os.path.join(T, "srv.log")])
     base = "http://127.0.0.1:%d" % port
     time.sleep(0.8)
-    p = U.start_gui(EXE, DATA, env_extra={"ODM_TRACE": TRACE})
+    p = U.start_gui(EXE, DATA, env_extra={"ODA_TRACE": TRACE})
     try:
         main = U.find_main()
         time.sleep(0.5)
@@ -99,17 +99,61 @@ def main():
         # pause slow2 (selected), then delete it with its file: partial files must go
         U.command(main, "PAUSE")
         U.wait_for(lambda: (rec("slow2.bin") or {}).get("state") == "paused", 20, what="slow2 paused")
-        part = os.path.join(OUT, "slow2.bin.ulpart")
+        part = U.work(os.path.join(OUT, "slow2.bin")) + ".ulpart"
         ok("paused download has partial files", os.path.exists(part))
         n0 = U.item_count(main)
         U.command(main, "DELETEFILE")
-        box = U.find_dialog(p.pid, "Open Download Manager", 5)
+        box = U.find_dialog(p.pid, "Open Download Accelerator", 5)
         U.capture(box, os.path.join(SHOTS, "confirm_delete.png"))
         U.user32.PostMessageW(box, U.WM_COMMAND, 1, 0)       # IDOK
         U.wait_for(lambda: U.item_count(main) == n0 - 1, 5, what="row removed")
         U.wait_for(lambda: not os.path.exists(part) and not os.path.exists(part[:-7] + ".ulstate"), 5,
                    what="partials removed")
         ok("delete with file removes the row and the partial data", True)
+
+        # Del on an unfinished one asks about the part downloaded so far: No keeps it, Yes deletes
+        # everything of this download (also a stream's segments) and nothing of another one
+        film = U.work(os.path.join(OUT, "Video", "film.mp4"))          # sorted into folders by type
+        wdir = os.path.dirname(film)
+        for answer, button in (("No", 7), ("Yes", 6)):
+            U.send_job(main, U.write_job(os.path.join(JOBS, "d.txt"), url=base + "/r/big30.bin?kbps=150", dir=OUT,
+                                         name="film.mp4", connections=4))
+            U.wait_for(lambda: (rec("film.mp4") or {}).get("path") and os.path.exists(film + ".ulstate"), 15, what="film.mp4 started")
+            U.command(main, "PAUSE")
+            U.wait_for(lambda: (rec("film.mp4") or {}).get("state") == "paused", 20, what="film.mp4 paused")
+            ours, others = ["film.f-audio.m4a", "film.ts", "film.video.ts"], ["filmnoir.f-audio.m4a", "film.zip.ulpart", "film (1).mp4.ulpart"]
+            os.makedirs(os.path.join(wdir, "film.ulhls"), exist_ok=True)
+            for n in ours + others + [os.path.join("film.ulhls", "000001.seg")]:
+                with open(os.path.join(wdir, n), "wb") as f:
+                    f.write(b"x")
+            ours += ["film.mp4.ulpart", "film.mp4.ulstate", "film.ulhls"]
+            n0 = U.item_count(main)
+            U.command(main, "DELETE")
+            box = U.find_dialog(p.pid, "Open Download Accelerator", 5)
+            U.capture(box, os.path.join(SHOTS, "ask_partial.png"))
+            U.user32.PostMessageW(box, U.WM_COMMAND, button, 0)
+            U.wait_for(lambda: U.item_count(main) == n0 - 1, 5, what="row removed")
+            U.wait_for(lambda: rec("film.mp4") is None, 15, what="list saved")      # (saving waits while rec() reads)
+            left = os.listdir(wdir)
+            ok("Del on an unfinished download, answer %s" % answer,
+               all((n in left) == (answer == "No") for n in ours) and all(n in left for n in others), str(sorted(left)))
+
+        # "Clean up": only what no unfinished download in the list needs, and only after asking
+        slow1 = U.work(os.path.join(OUT, "slow1.bin")) + ".ulpart"
+        os.makedirs(os.path.join(wdir, "series.ulhls"), exist_ok=True)
+        with open(os.path.join(wdir, "series.ulhls", "000001.seg"), "wb") as f:
+            f.write(b"x" * 5000)
+        for answer, button in (("No", 7), ("Yes", 6)):
+            U.command(main, "CLEANUP")
+            box = U.find_dialog(p.pid, "Open Download Accelerator", 5)
+            text = U.dlg_text(box, 0xFFFF) or ""
+            U.capture(box, os.path.join(SHOTS, "clean_up.png"))
+            U.user32.PostMessageW(box, U.WM_COMMAND, button, 0)
+            time.sleep(0.7)
+            left = os.listdir(wdir) if os.path.isdir(wdir) else []
+            ok("clean up, answer %s" % answer, all(n in text for n in ("filmnoir", "series")) and "slow1" not in text and
+               os.path.exists(slow1) and ("series.ulhls" in left) == (answer == "No") and
+               ("filmnoir.f-audio.m4a" in left) == (answer == "No"), "%r %s" % (text, sorted(left)))
 
         # Del key on the list removes the finished one but keeps its file
         U.key(lv, U.VK_HOME)
@@ -119,9 +163,9 @@ def main():
         U.wait_for(lambda: U.item_count(main) == n0 - 1, 5, what="Del key")
         ok("Del key removes a finished download, file kept", os.path.exists(os.path.join(OUT, "done.bin")))
 
-        # The clipboard is shared: a real Open Download Manager that watches it would pop up its own dialog
+        # The clipboard is shared: a real Open Download Accelerator that watches it would pop up its own dialog
         if U.real_window():
-            print("  SKIP  clipboard: a real Open Download Manager window is open and would see the test links")
+            print("  SKIP  clipboard: a real Open Download Accelerator window is open and would see the test links")
         else:
             # Ctrl+V command: two links on the clipboard are added at once
             saved_clip = U.get_clipboard()
@@ -187,12 +231,12 @@ def main():
         sts = {r.get("out_name"): r.get("state") for r in U.read_list(DATA)}
         ok("running download saved as paused, queued ones as queued (they load back paused)",
            sts.get("slow1.bin") == "paused" and sts.get("q1.bin") == "queued", str(sts))
-        p = U.start_gui(EXE, DATA, env_extra={"ODM_TRACE": TRACE})
+        p = U.start_gui(EXE, DATA, env_extra={"ODA_TRACE": TRACE})
         main = U.find_main()
         time.sleep(1.5)
         sts = {r.get("out_name"): r.get("state") for r in U.read_list(DATA)}
         ok("nothing starts by itself after a restart", not any(
-            n and os.path.exists(os.path.join(OUT, n + ".ulpart")) and v == "running" for n, v in sts.items()) and
+            n and os.path.exists(U.work(os.path.join(OUT, n)) + ".ulpart") and v == "running" for n, v in sts.items()) and
            all(sts.get(k) == "paused" for k in ("slow1.bin", "q1.bin", "q2.bin")) and
            all(v in ("paused", "done") for v in sts.values()), str(sts))
         U.command(main, "EXIT")

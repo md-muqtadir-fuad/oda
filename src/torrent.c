@@ -1,5 +1,5 @@
 /*
- * Open Download Manager - BitTorrent: .torrent files and magnet links (BitTorrent v1;
+ * Open Download Accelerator - BitTorrent: .torrent files and magnet links (BitTorrent v1;
  * hybrid v1/v2 torrents download through their v1 half).
  *
  *  - metadata: a .torrent file, or for magnet links the info dictionary
@@ -22,7 +22,7 @@
  *    (a paused magnet needs no metadata again) and the verified pieces
  */
 #define FD_SETSIZE 256
-#include "odm.h"
+#include "oda.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <bcrypt.h>
@@ -599,7 +599,7 @@ static char *join_path_list(const bdoc *d, int list, int *dropped)
         if (!c) { sb_free(&s); return NULL; }
         char *comp = path_component(c, n);
         if (!comp) { (*dropped)++; continue; }
-        if (s.len) sb_putc(&s, '\\');
+        if (s.len) sb_puts(&s, UL_SEP);
         sb_puts(&s, comp);
         free(comp);
     }
@@ -816,7 +816,7 @@ static int path_inside(const char *base, const char *p)
     wchar_t *b = full_wpath(base), *f = full_wpath(p);
     size_t nb = wcslen(b);
     while (nb > 0 && (b[nb - 1] == L'\\' || b[nb - 1] == L'/')) nb--;
-    int ok = nb > 0 && wcslen(f) > nb + 1 && _wcsnicmp(b, f, nb) == 0 && f[nb] == L'\\';
+    int ok = nb > 0 && wcslen(f) > nb + 1 && _wcsnicmp(b, f, nb) == 0 && f[nb] == (wchar_t)UL_SEP[0];
     free(b);
     free(f);
     return ok;
@@ -832,7 +832,7 @@ static int meta_layout(meta *m, const char *out_dir, const char *top, char *err,
         bfile *f = &m->files[i];
         free(f->rel);
         free(f->path);
-        f->rel = m->multi ? xasprintf("%s\\%s", top, f->sub ? f->sub : "") : xstrdup(top);
+        f->rel = m->multi ? xasprintf("%s" UL_SEP "%s", top, f->sub ? f->sub : "") : xstrdup(top);
         f->path = NULL;
     }
     m->renamed = 0;
@@ -843,7 +843,7 @@ static int meta_layout(meta *m, const char *out_dir, const char *top, char *err,
             if (m->files[i].pad) continue;
             char *key = lower_key(m->files[i].rel);
             for (char *q = key; *q; q++)
-                if (*q == '\\') { *q = 0; nameset_add(&dirs, key); *q = '\\'; }
+                if (*q == UL_SEP[0]) { *q = 0; nameset_add(&dirs, key); *q = UL_SEP[0]; }
             free(key);
         }
         for (int i = 0; i < m->nfiles && rc == 0; i++) {
@@ -1591,7 +1591,7 @@ static int udp_wait(job *j, SOCKET s, const baddr *from, uint8_t *buf, int cap, 
         if (select(0, &rd, NULL, NULL, &tv) <= 0) continue;
         struct sockaddr_storage ss;
         memset(&ss, 0, sizeof ss);
-        int sl = sizeof ss;
+        socklen_t sl = sizeof ss;
         int n = recvfrom(s, (char *)buf, cap, 0, (struct sockaddr *)&ss, &sl);
         if (n < 0 && WSAGetLastError() == WSAEMSGSIZE) n = cap;    /* longer than buf: use its start */
         if (n <= 0) continue;
@@ -2900,8 +2900,7 @@ static void tracker_done(bt *b, job *j)
         t->interval = iv;
         t->minint = j->minint;
         t->next = b->now + iv;
-        int added = 0;
-        for (int i = 0; i < j->naddr; i++) added += cand_add(b, &j->addr[i], SRC_TRACKER);
+        for (int i = 0; i < j->naddr; i++) cand_add(b, &j->addr[i], SRC_TRACKER);
         if (!t->logged && b->trk_logged < 8) {
             t->logged = 1;
             b->trk_logged++;
@@ -3092,7 +3091,7 @@ static void dht_recv(bt *b)
     uint8_t buf[2048];
     for (int k = 0; k < 64; k++) {
         struct sockaddr_storage ss;
-        int sl = sizeof ss;
+        socklen_t sl = sizeof ss;
         int n = recvfrom(b->d.s, (char *)buf, (int)sizeof buf, 0, (struct sockaddr *)&ss, &sl);
         if (n < 0) {
             int e = WSAGetLastError();

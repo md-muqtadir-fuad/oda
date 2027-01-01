@@ -1,5 +1,5 @@
 /*
- * Open Download Manager window - resource and command IDs (shared by gui.c and gui.rc).
+ * Open Download Accelerator window - resource and command IDs (shared by gui.c and gui.rc).
  *
  * The IDM_* commands can also be sent to the main window as WM_COMMAND
  * (wParam = IDM_xxx, lParam = 0); they act on the selected downloads.
@@ -13,7 +13,7 @@
 
 #define IDD_ADD             100
 #define IDD_SETTINGS        101
-#define IDD_BROWSER         102   /* "Add Open Download Manager to your browser" (#13) */
+#define IDD_BROWSER         102   /* "Add Open Download Accelerator to your browser" (#13) */
 
 #define IDC_B_EDGE          1201
 #define IDC_B_CHROME        1202
@@ -56,6 +56,7 @@
 #define IDC_S_LIMITON       1118   /* total speed limit on/off (#2)     */
 #define IDC_S_UPDATES       1119   /* check for updates automatically (#10, #11) */
 #define IDC_S_THEME         1120   /* dark, light, same as Windows (#20) */
+#define IDC_S_CLEAN         1121   /* delete what unfinished downloads left behind */
 
 /* Commands */
 #define IDM_ADD             40001
@@ -78,6 +79,7 @@
 #define IDM_LIMITER         40018   /* speed limiter on/off (#2) */
 #define IDM_CHECKUPDATE     40019   /* tray menu: check for updates now (#11) */
 #define IDM_UPDATEASK       40020   /* internal: ask "update now?" (#11) */
-#define IDM_BROWSERGUIDE    40021   /* "Add Open Download Manager to your browser" window (#13) */
+#define IDM_CLEANUP         40022   /* delete what unfinished downloads left behind */
+#define IDM_BROWSERGUIDE    40021   /* "Add Open Download Accelerator to your browser" window (#13) */
 
 #endif

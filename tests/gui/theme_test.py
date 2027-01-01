@@ -8,8 +8,8 @@
 "Dark" and "light" are measured on the screenshots: the average brightness, and how much of
 the picture is nearly white (a control that stayed light shows up there). In the dialogs every
 control with text must also stand out from its background (a check box once went missing).
-Run like the other window tests: a test build (ODM_TEST_CLASS) in tests/gui/build/,
-with NO odm.exe next to it (the browser window would register the connection).
+Run like the other window tests: a test build (ODA_TEST_CLASS) in tests/gui/build/,
+with NO oda.exe next to it (the browser window would register the connection).
 """
 import ctypes
 import ctypes.wintypes as W
@@ -27,7 +27,7 @@ import uitest as U  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.abspath(os.path.join(HERE, "..", ".."))
-EXE = os.path.join(HERE, "build", "odm-gui.exe")
+EXE = os.path.join(HERE, "build", "oda-gui.exe")
 FIX = os.path.abspath(os.path.join(HERE, "..", "fixture"))
 T = os.path.join(HERE, "t5")
 DATA, OUT, JOBS, SHOTS = (os.path.join(T, d) for d in ("data", "out", "jobs", "shots"))
@@ -129,7 +129,7 @@ def pick_theme(main, pid, index):
 
 
 def look_at_everything(p, main, check, prefix):
-    """every window Open Download Manager has, with `check` (dark or light)"""
+    """every window Open Download Accelerator has, with `check` (dark or light)"""
     check(main, prefix + "main")
     U.command(main, "ADD")
     d = U.find_dialog(p.pid, "Add download", 5)
@@ -144,7 +144,7 @@ def look_at_everything(p, main, check, prefix):
     readable(d, prefix + "settings")
     close_dialog(p.pid, d)
     U.command(main, IDM_BROWSERGUIDE)
-    d = U.find_dialog(p.pid, "Add Open Download Manager to your browser", 5)
+    d = U.find_dialog(p.pid, "Add Open Download Accelerator to your browser", 5)
     time.sleep(0.4)
     check(d, prefix + "browser")
     readable(d, prefix + "browser")
@@ -156,7 +156,7 @@ def look_at_everything(p, main, check, prefix):
     U.user32.PostMessageW(m, U.WM_KEYDOWN, 0x1B, 0)
     U.wait_for(lambda: not popup_menu(p.pid), 5, what="menu closed")
     U.command(main, "DELETEFILE")
-    d = U.find_dialog(p.pid, "Open Download Manager", 5)
+    d = U.find_dialog(p.pid, "Open Download Accelerator", 5)
     time.sleep(0.4)
     check(d, prefix + "message")
     readable(d, prefix + "message")
@@ -177,7 +177,7 @@ def main():
     time.sleep(0.8)
     # nothing here asks GitHub or runs yt-dlp
     trace = os.path.join(T, "trace.txt")
-    env = {"ODM_UPDATE_URL": base + "/release/1.0.0", "ODM_TRACE": trace,
+    env = {"ODA_UPDATE_URL": base + "/release/1.0.0", "ODA_TRACE": trace,
            "PATH": os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
                                    if not os.path.isfile(os.path.join(d, "yt-dlp.exe")))}
     procs = []
@@ -196,7 +196,7 @@ def main():
     try:
         # 1. who gets which theme
         p, m = start()
-        d = U.find_dialog(p.pid, "Add Open Download Manager to your browser", 8)      # the first start shows it
+        d = U.find_dialog(p.pid, "Add Open Download Accelerator to your browser", 8)      # the first start shows it
         time.sleep(0.4)
         dark(d, "first-start-browser")
         close_dialog(p.pid, d)
