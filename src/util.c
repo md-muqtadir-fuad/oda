@@ -20,15 +20,72 @@ static int g_progress_open = 0;
 /* ------------------------------------------------------------------ */
 /* memory                                                              */
 /* ------------------------------------------------------------------ */
-static void die_oom(void) { fputs("out of memory\n", stderr); _exit(3); }
+/* When memory runs out the downloads give up connections as long as memory_short() says so, one after
+   the other. What that frees is waited for here; only when nothing helps the program has to end. */
+static volatile LONG g_short;              /* when memory was last missing (now_sec() * 10), 0 = never */
+void (*g_last_words)(void);
 
-void *xmalloc(size_t n)            { void *p = malloc(n ? n : 1); if (!p) die_oom(); return p; }
-void *xcalloc(size_t a, size_t b)  { void *p = calloc(a ? a : 1, b ? b : 1); if (!p) die_oom(); return p; }
-void *xrealloc(void *p, size_t n)  { p = realloc(p, n ? n : 1); if (!p) die_oom(); return p; }
+void memory_low(void)   { InterlockedExchange(&g_short, (LONG)(now_sec() * 10) | 1); }
+int  memory_short(void) { LONG at = g_short; return at && (LONG)(now_sec() * 10) - at <= 5; }
+
+/* Could this much still be had? Memory must never be used up to the end: Windows closes a program
+   whose stacks cannot grow, without a word. (Linux hands out more than there is: nothing to ask.) */
+int memory_room(size_t n)
+{
+#ifdef _WIN32
+    static SRWLOCK one = SRWLOCK_INIT;          /* many asking at once would be in each other's way */
+    AcquireSRWLockExclusive(&one);
+    void *p = VirtualAlloc(NULL, n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (p) VirtualFree(p, 0, MEM_RELEASE);
+    ReleaseSRWLockExclusive(&one);
+    if (!p) memory_low();
+    return p != NULL;
+#else
+    (void)n;
+    return 1;
+#endif
+}
+
+static void die_oom(void)
+{
+    static volatile LONG dying;            /* the thread that ends the program */
+    LONG me = (LONG)GetCurrentThreadId(), first = InterlockedCompareExchange(&dying, me, 0);
+    if (first && first != me) for (;;) Sleep(1000);
+    if (!first && g_last_words) g_last_words();
+    fputs("out of memory\n", stderr);
+    _exit(3);
+}
+
+static void *wait_for_memory(void *old, size_t n, int zero)
+{
+    for (int i = 0; i < 80; i++) {
+        memory_low();
+        Sleep(i < 20 ? 25 : 100);
+        void *p = zero ? calloc(1, n) : realloc(old, n);
+        if (p) return p;
+    }
+    die_oom();
+    return NULL;
+}
+
+void *try_malloc(size_t n)         { void *p = malloc(n ? n : 1); if (!p) memory_low(); return p; }
+void *xmalloc(size_t n)            { void *p = malloc(n ? n : 1); return p ? p : wait_for_memory(NULL, n ? n : 1, 0); }
+void *xrealloc(void *p, size_t n)  { void *q = realloc(p, n ? n : 1); return q ? q : wait_for_memory(p, n ? n : 1, 0); }
+
+void *xcalloc(size_t a, size_t b)
+{
+    if (!a) a = 1;
+    if (!b) b = 1;
+    void *p = calloc(a, b);
+    if (!p && a > SIZE_MAX / b) die_oom();
+    return p ? p : wait_for_memory(NULL, a * b, 1);
+}
 char *xstrdup(const char *s)       { return xstrndup(s, strlen(s)); }
 
+/* at most n bytes; the text may be shorter */
 char *xstrndup(const char *s, size_t n)
 {
+    n = strnlen(s, n);
     char *p = xmalloc(n + 1);
     memcpy(p, s, n);
     p[n] = 0;
@@ -599,6 +656,7 @@ ul_config *cfg_clone(const ul_config *s)
     c->cookie = dupn(s->cookie);           c->cookie_host = dupn(s->cookie_host);
     c->cookie_file = dupn(s->cookie_file); c->proxy = dupn(s->proxy);
     c->format = dupn(s->format);           c->ytdlp_args = dupn(s->ytdlp_args);
+    c->resume_path = dupn(s->resume_path);
     for (int i = 0; i < s->nheaders; i++) c->headers[i] = xstrdup(s->headers[i]);
     c->cookies = NULL;
     c->ncookies = 0;
@@ -621,7 +679,7 @@ void cfg_free(ul_config *c)
     if (!c) return;
     free(c->out_name); free(c->out_dir); free(c->user_agent); free(c->referer);
     free(c->cookie); free(c->cookie_host); free(c->cookie_file); free(c->proxy);
-    free(c->format); free(c->ytdlp_args);
+    free(c->format); free(c->ytdlp_args); free(c->resume_path);
     for (int i = 0; i < c->nheaders; i++) free(c->headers[i]);
     for (int i = 0; i < c->ncookies; i++) {
         free(c->cookies[i].domain); free(c->cookies[i].path);
@@ -784,6 +842,10 @@ char *sanitize_filename(const char *in)
     sbuf b = { 0 };
     for (const unsigned char *p = (const unsigned char *)in; *p; p++) {
         unsigned char c = *p;
+        /* U+202A-202E, U+2066-2069 turn the order of the letters on the screen around: "photo<202E>gpj.exe"
+           would be shown as "photoexe.jpg" */
+        if (c == 0xE2 && ((p[1] == 0x80 && p[2] >= 0xAA && p[2] <= 0xAE) ||
+                          (p[1] == 0x81 && p[2] >= 0xA6 && p[2] <= 0xA9))) { p += 2; continue; }
         if (c < 32 || c == 127 || strchr("<>:\"/\\|?*", c)) sb_putc(&b, '_');
         else sb_putc(&b, (char)c);
     }
@@ -1220,6 +1282,25 @@ static wchar_t *scan_source(const char *url)
     return w;
 }
 
+/* The Windows check takes no path of 260 characters or more. A second name for the same file (a hard
+   link) in a folder further up is short enough; the mark the check leaves belongs to the file, so it is
+   there under both names. NULL = not possible (no permission, a drive without hard links). */
+static wchar_t *scan_link(const wchar_t *full, const char *path)
+{
+    const wchar_t *ext = wcsrchr(full, L'.');
+    if (!ext || wcslen(ext) > 12 || wcschr(ext, L'\\')) ext = L"";
+    wchar_t *file = wpath(path), *link = xmalloc(MAX_PATH * sizeof(wchar_t));
+    for (size_t i = wcslen(full); i-- > 2;) {
+        if (full[i] != L'\\' || i > 200) continue;
+        swprintf(link, MAX_PATH, L"%.*ls\\oda-check-%lu-%lu%ls", (int)i, full, GetCurrentProcessId(),
+                 GetCurrentThreadId(), ext);
+        if (CreateHardLinkW(link, file, NULL)) { free(file); return link; }
+    }
+    free(file);
+    free(link);
+    return NULL;
+}
+
 int file_scan(const char *path, const char *url, char *err, size_t errlen)
 {
     static const GUID clsid = { 0x4125dd96, 0xe03a, 0x4103, { 0x8f, 0x70, 0xe0, 0x59, 0x7d, 0x80, 0x3b, 0x9c } };
@@ -1228,10 +1309,18 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
     static const GUID self  = { 0x9d0c6a41, 0x52b7, 0x4e0e, { 0x9a, 0x3b, 0x61, 0xf4, 0x0c, 0x7e, 0x2d, 0x85 } };
     err[0] = 0;
     if (!file_exists(path)) return 0;
-    wchar_t *rel = u8_to_w(path), full[MAX_PATH];
-    DWORD n = GetFullPathNameW(rel, MAX_PATH, full, NULL);
+    wchar_t *rel = u8_to_w(path);
+    DWORD n = GetFullPathNameW(rel, 0, NULL, NULL);
+    wchar_t *full = xmalloc(((size_t)n + 1) * sizeof(wchar_t)), *link = NULL;
+    DWORD got = GetFullPathNameW(rel, n + 1, full, NULL);
     free(rel);
-    if (!n || n >= MAX_PATH) return 0;                /* the Windows check takes no longer paths */
+    if (!got || got > n) { free(full); return 2; }
+    if (got >= MAX_PATH) {
+        link = scan_link(full, path);
+        free(full);
+        if (!link) return 2;
+        full = link;
+    }
 
     int rc = 0;
     HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -1243,10 +1332,12 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
         if (SUCCEEDED(hr)) hr = ae->lpVtbl->SetSource(ae, src);
         if (SUCCEEDED(hr)) {
             hr = ae->lpVtbl->Save(ae);                /* waits for the antivirus */
+            int gone = GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+            if (link && gone) file_delete(path);      /* removed: under both names */
             /* Only a clear "no" counts. Any other failure (no antivirus, a
                drive without streams) must not cost the user the file. */
             if (hr == HRESULT_FROM_WIN32(ERROR_VIRUS_INFECTED) || hr == HRESULT_FROM_WIN32(ERROR_VIRUS_DELETED) ||
-                (FAILED(hr) && !file_exists(path))) {
+                (FAILED(hr) && gone)) {
                 snprintf(err, errlen, "the antivirus found a threat in this file");
                 rc = 1;
             } else if (hr == (HRESULT)0x800C000E) {   /* INET_E_SECURITY_PROBLEM */
@@ -1258,62 +1349,43 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
         ae->lpVtbl->Release(ae);
     }
     if (SUCCEEDED(ci)) CoUninitialize();
+    if (link) DeleteFileW(link);
+    free(full);
     return rc;
 }
 
-/* Which version of the server's file a finished download is, kept in a
-   hidden NTFS stream "<file>:oda.meta". The file's dates stay the
+/* A note is a hidden NTFS stream "<file>:<what>". The file's dates stay the
    time it was downloaded, and its contents are untouched. (On FAT/exFAT
    drives there are no streams; then nothing is recorded.) */
-static wchar_t *meta_stream_path(const char *p, const char *stream)
+static HANDLE note_open(const char *p, const char *what, int writing)
 {
-    char *s = xasprintf("%s:%s", p, stream);
+    char *s = xasprintf("%s:%s", p, what);
     wchar_t *w = wpath(s);
     free(s);
-    return w;
+    HANDLE h = CreateFileW(w, writing ? GENERIC_WRITE : GENERIC_READ, writing ? 0 : FILE_SHARE_READ, NULL,
+                           writing ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    return h;
 }
 
-void file_meta_write(const char *p, const char *etag, const char *lastmod)
+void file_note_write(const char *p, const char *what, const char *text)
 {
-    if ((!etag || !*etag) && (!lastmod || !*lastmod)) return;
-    wchar_t *w = meta_stream_path(p, "oda.meta");
-    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(w);
-    if (h == INVALID_HANDLE_VALUE) return;
-    char *txt = xasprintf("etag=%s\nlastmod=%s\n", etag && !strpbrk(etag, "\r\n") ? etag : "",
-                          lastmod && !strpbrk(lastmod, "\r\n") ? lastmod : "");
+    HANDLE h = note_open(p, what, 1);
     DWORD wr;
-    WriteFile(h, txt, (DWORD)strlen(txt), &wr, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    WriteFile(h, text, (DWORD)strlen(text), &wr, NULL);
     CloseHandle(h);
-    free(txt);
 }
 
-/* 1 = same version as the server reports, 0 = a different one, -1 = cannot tell */
-int file_meta_matches(const char *p, const char *etag, const char *lastmod)
+char *file_note_read(const char *p, const char *what)
 {
-    wchar_t *w = meta_stream_path(p, "oda.meta");
-    HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    free(w);
-    static const char *const OLD[] = { OLD_META_STREAMS };
-    for (size_t i = 0; i < sizeof OLD / sizeof *OLD && h == INVALID_HANDLE_VALUE; i++) {
-        w = meta_stream_path(p, OLD[i]);
-        h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-        free(w);
-    }
-    if (h == INVALID_HANDLE_VALUE) return -1;
+    HANDLE h = note_open(p, what, 0);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
     char buf[2048];
     DWORD n = 0;
     BOOL ok = ReadFile(h, buf, sizeof buf - 1, &n, NULL);
     CloseHandle(h);
-    if (!ok) return -1;
-    buf[n] = 0;
-    char *e = strstr(buf, "etag="), *l = strstr(buf, "lastmod=");
-    char se[1024] = "", sl[1024] = "";
-    if (e) snprintf(se, sizeof se, "%.*s", (int)strcspn(e + 5, "\n"), e + 5);
-    if (l) snprintf(sl, sizeof sl, "%.*s", (int)strcspn(l + 8, "\n"), l + 8);
-    if (etag && *etag && *se) return strcmp(etag, se) == 0;
-    if (lastmod && *lastmod && *sl) return strcmp(lastmod, sl) == 0;
-    return -1;
+    return ok ? xstrndup(buf, n) : NULL;
 }
 
 int file_delete(const char *p)
@@ -1331,6 +1403,17 @@ int file_rename(const char *from, const char *to)
     free(a);
     free(b);
     return ok ? 0 : -1;
+}
+
+int file_rename_new(const char *from, const char *to)
+{
+    wchar_t *a = wpath(from), *b = wpath(to);
+    BOOL ok = MoveFileExW(a, b, MOVEFILE_COPY_ALLOWED);
+    DWORD e = ok ? 0 : GetLastError();
+    free(a);
+    free(b);
+    SetLastError(e);
+    return ok ? 0 : e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS ? 1 : -1;
 }
 
 int dir_create(const char *p)
@@ -1398,6 +1481,52 @@ FILE *fopen_u8(const char *p, const char *mode)
 
 #endif
 
+int file_place(const char *from, char **path, int replace)
+{
+    if (replace) return file_rename(from, *path);
+    for (int i = 0; i < 100; i++) {                    /* (the free name may be taken by then, too) */
+        char *to = i ? unique_path(*path) : xstrdup(*path);
+        int r = file_rename_new(from, to);
+        if (r == 0) { free(*path); *path = to; return 0; }
+        free(to);
+        if (r < 0) return -1;
+    }
+    return -1;
+}
+
+/* Which version of the server's file a finished download is */
+void file_meta_write(const char *p, const char *etag, const char *lastmod)
+{
+    if ((!etag || !*etag) && (!lastmod || !*lastmod)) return;
+    char *txt = xasprintf("etag=%s\nlastmod=%s\n", etag && !strpbrk(etag, "\r\n") ? etag : "",
+                          lastmod && !strpbrk(lastmod, "\r\n") ? lastmod : "");
+    file_note_write(p, "oda.meta", txt);
+    free(txt);
+}
+
+char *file_meta_get(const char *p, const char *key)
+{
+    static const char *const WHERE[] = { "oda.meta", OLD_META_STREAMS };
+    char *txt = NULL, *r = NULL;
+    for (size_t i = 0; i < sizeof WHERE / sizeof *WHERE && !txt; i++) txt = file_note_read(p, WHERE[i]);
+    size_t kl = strlen(key);
+    for (char *l = txt; l && *l && !r; l = strchr(l, '\n'), l = l ? l + 1 : NULL)
+        if (strncmp(l, key, kl) == 0 && l[kl] == '=') r = xstrndup(l + kl + 1, strcspn(l + kl + 1, "\n"));
+    free(txt);
+    return r;
+}
+
+/* 1 = same version as the server reports, 0 = a different one, -1 = cannot tell */
+int file_meta_matches(const char *p, const char *etag, const char *lastmod)
+{
+    char *e = file_meta_get(p, "etag"), *l = file_meta_get(p, "lastmod");
+    int r = etag && *etag && e && *e ? strcmp(etag, e) == 0
+          : lastmod && *lastmod && l && *l ? strcmp(lastmod, l) == 0 : -1;
+    free(e);
+    free(l);
+    return r;
+}
+
 char *read_file(const char *p, size_t *len)
 {
     FILE *f = fopen_u8(p, "rb");
@@ -1414,7 +1543,7 @@ char *read_file(const char *p, size_t *len)
 /* ------------------------------------------------------------------ */
 /* unfinished data                                                     */
 /* ------------------------------------------------------------------ */
-static int in_work_dir(const char *path)
+int in_work_dir(const char *path)
 {
     char *d = path_dirname(path);
     int r = _stricmp(path_basename(d), WORK_DIR) == 0;
@@ -1489,6 +1618,15 @@ char *work_stem(const char *name)
         if (n > strlen(END[i]) && str_iends(s, END[i])) { s[n - strlen(END[i])] = 0; ext = i > 1; break; }
     if (ext) s[path_ext(s) - s] = 0;
     n = strlen(s);
+    if (n > 4 && s[n - 1] == ')') {                    /* "clip.f-video (1)": also a part of "clip" */
+        size_t k = n - 1;
+        while (k > 0 && isdigit((unsigned char)s[k - 1])) k--;
+        if (k < n - 1 && k > 2 && s[k - 1] == '(' && s[k - 2] == ' ')
+            for (size_t i = 0; i < sizeof TRACK / sizeof *TRACK; i++) {
+                size_t tl = strlen(TRACK[i]);
+                if (k - 2 > tl && _strnicmp(s + k - 2 - tl, TRACK[i], tl) == 0) { s[k - 2] = 0; n = k - 2; break; }
+            }
+    }
     for (size_t i = 0; i < sizeof TRACK / sizeof *TRACK; i++)
         if (n > strlen(TRACK[i]) && str_iends(s, TRACK[i])) { s[n - strlen(TRACK[i])] = 0; break; }
     return s;
@@ -1520,9 +1658,9 @@ static void add_size(void *arg, const char *dir, const char *name, int is_dir)
     free(p);
 }
 
-static void delete_entry(void *arg, const char *dir, const char *name, int is_dir)
+static void delete_entry(void *keep, const char *dir, const char *name, int is_dir)
 {
-    (void)arg;
+    if (keep && strcmp(name, keep) == 0) return;
     char *p = path_join(dir, name);
     if (!is_dir) file_delete(p);
     free(p);
@@ -1578,10 +1716,12 @@ int work_list(const char *dir, work_item **v, int n)
     return f.n;
 }
 
+void dir_clear(const char *dir, const char *keep) { each_entry(dir, delete_entry, (void *)keep); }
+
 int work_remove(const work_item *w)
 {
     if (!w->is_dir) return file_delete(w->path);
-    each_entry(w->path, delete_entry, NULL);
+    dir_clear(w->path, NULL);
     return dir_remove(w->path);
 }
 
@@ -1608,7 +1748,91 @@ char *unique_path(const char *path)
     return xstrdup(path);
 }
 
+/* ------------------------------------------------------------------ */
+/* room on the disk                                                    */
+/* ------------------------------------------------------------------ */
+/* What the running downloads still have to write. Each one alone may fit, but not all together. */
+struct disk_claim { char *drive; int64_t need; disk_claim *next; };
+static SRWLOCK g_claims_lock = SRWLOCK_INIT;
+static disk_claim *g_claims;
+
+disk_claim *disk_claim_new(const char *path, int64_t need, int64_t *room)
+{
+    disk_claim *c = xcalloc(1, sizeof *c);
+    c->drive = disk_of(path);
+    c->need = need;
+    AcquireSRWLockExclusive(&g_claims_lock);
+    int64_t fr = disk_free(path);
+    if (fr >= 0) {
+        for (disk_claim *o = g_claims; o; o = o->next) if (!strcmp(o->drive, c->drive)) fr -= o->need;
+        if (fr < 0) fr = 0;
+    }
+    int fits = fr < 0 || fr >= need;
+    if (fits) { c->next = g_claims; g_claims = c; }
+    ReleaseSRWLockExclusive(&g_claims_lock);
+    *room = fr;
+    if (fits) return c;
+    free(c->drive);
+    free(c);
+    return NULL;
+}
+
+void disk_claim_set(disk_claim *c, int64_t need)
+{
+    if (!c) return;
+    AcquireSRWLockExclusive(&g_claims_lock);
+    c->need = need;
+    ReleaseSRWLockExclusive(&g_claims_lock);
+}
+
+void disk_claim_end(disk_claim *c)
+{
+    if (!c) return;
+    AcquireSRWLockExclusive(&g_claims_lock);
+    for (disk_claim **p = &g_claims; *p; p = &(*p)->next) if (*p == c) { *p = c->next; break; }
+    ReleaseSRWLockExclusive(&g_claims_lock);
+    free(c->drive);
+    free(c);
+}
+
+/* The disk with the settings and the list is never filled to the last byte: they could not be saved
+   any more, and the system needs some room as well. */
+int disk_low(const char *path, int64_t need)
+{
+    static char *home;
+    AcquireSRWLockExclusive(&g_claims_lock);
+    if (!home) {
+        char *d = oda_data_dir(), *p = path_join(d, "x");
+        home = disk_of(p);
+        free(p);
+        free(d);
+    }
+    ReleaseSRWLockExclusive(&g_claims_lock);
+    int64_t fr = disk_free(path);
+    if (fr < 0 || fr >= DISK_RESERVE || (need >= 0 && need <= fr)) return 0;
+    char *v = disk_of(path);
+    int same = strcmp(v, home) == 0;
+    free(v);
+    return same;
+}
+
+int disk_full(const char *path)
+{
+    int64_t fr = disk_free(path);
+    return fr >= 0 && fr < 1 << 20;
+}
+
 #ifdef _WIN32
+/* the drive (or share, or folder another disk is mounted at) a file is on */
+char *disk_of(const char *path)
+{
+    wchar_t *w = wpath(path), v[MAX_PATH + 8] = L"";
+    if (!GetVolumePathNameW(w, v, MAX_PATH + 8)) v[0] = 0;
+    free(w);
+    CharLowerW(v);
+    return w_to_u8(wcsncmp(v, L"\\\\?\\", 4) == 0 ? v + 4 : v);
+}
+
 int64_t disk_free(const char *path)
 {
     char *dir = path_dirname(path);
@@ -1873,8 +2097,9 @@ int run_process(const char *cmdline, char **captured, const ul_task *t)
    be mistaken for an option */
 static char *ffmpeg_path(const char *p) { return xasprintf("file:%s", p); }
 
-/* writes to `tmp` (the last argument); the result gets its real name, `out`, when it is complete */
-static int run_ffmpeg(const char *ff, const char **args, size_t nargs, const char *tmp, const char *out, const ul_task *t)
+/* writes to `tmp` (the last argument); the result gets its real name, `*out`, when it is complete */
+static int run_ffmpeg(const char *ff, const char **args, size_t nargs, const char *tmp, char **out, int replace,
+                      const ul_task *t)
 {
     work_make(tmp);
     sbuf c = { 0 };
@@ -1892,9 +2117,9 @@ static int run_ffmpeg(const char *ff, const char **args, size_t nargs, const cha
     int r = run_process(c.s, &log, t);
     for (int k = 0; k < 2; k++) if (in[k] != INVALID_HANDLE_VALUE) CloseHandle(in[k]);
     sb_free(&c);
-    if (r == 0 && strcmp(tmp, out) != 0 && file_rename(tmp, out) != 0) {
+    if (r == 0 && strcmp(tmp, *out) != 0 && file_place(tmp, out, replace) != 0) {
         char e[200];
-        tlog((ul_task *)t, LOG_ERR, "cannot save %s: %s", out, win_errstr(GetLastError(), e, sizeof e));
+        tlog((ul_task *)t, LOG_ERR, "cannot save %s: %s", *out, win_errstr(GetLastError(), e, sizeof e));
         r = 1;
     }
     if (r != 0) {
@@ -1909,22 +2134,22 @@ static int run_ffmpeg(const char *ff, const char **args, size_t nargs, const cha
     return r;
 }
 
-int ffmpeg_merge(const char *ff, const char *video, const char *audio, const char *out, const ul_task *t)
+int ffmpeg_merge(const char *ff, const char *video, const char *audio, char **out, int replace, const ul_task *t)
 {
-    char *tmp = work_base(out), *v = ffmpeg_path(video), *a = ffmpeg_path(audio), *o = ffmpeg_path(tmp);
+    char *tmp = work_base(*out), *v = ffmpeg_path(video), *a = ffmpeg_path(audio), *o = ffmpeg_path(tmp);
     const char *args[] = { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", v, "-i", a,
                            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", o };
-    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, tmp, out, t);
+    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, tmp, out, replace, t);
     free(v); free(a); free(o); free(tmp);
     return r;
 }
 
-int ffmpeg_remux(const char *ff, const char *in, const char *out, const ul_task *t)
+int ffmpeg_remux(const char *ff, const char *in, char **out, int replace, const ul_task *t)
 {
-    char *tmp = work_base(out), *i = ffmpeg_path(in), *o = ffmpeg_path(tmp);
+    char *tmp = work_base(*out), *i = ffmpeg_path(in), *o = ffmpeg_path(tmp);
     const char *args[] = { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", i,
                            "-map", "0:v?", "-map", "0:a?", "-c", "copy", o };
-    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, tmp, out, t);
+    int r = run_ffmpeg(ff, args, sizeof args / sizeof *args, tmp, out, replace, t);
     free(i); free(o); free(tmp);
     return r;
 }

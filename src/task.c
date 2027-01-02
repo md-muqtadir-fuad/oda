@@ -139,6 +139,14 @@ void task_set_file(ul_task *t, const char *name, const char *path)
     LeaveCriticalSection(&t->lock);
 }
 
+char *task_file(ul_task *t)
+{
+    EnterCriticalSection(&t->lock);
+    char *p = t->path ? xstrdup(t->path) : NULL;
+    LeaveCriticalSection(&t->lock);
+    return p;
+}
+
 void task_set_stage(ul_task *t, const char *fmt, ...)
 {
     if (!t) return;
@@ -337,36 +345,87 @@ static char *pick_filename(const ul_config *cfg, const char *url, const http_res
     return path;
 }
 
-/* An earlier run may have saved this link as "name (N).ext" (because
-   "name.ext" already existed): find its resume state so that running the
-   same command again continues it instead of starting yet another copy. */
-static char *find_renamed_resume(const char *path, const char *url)
+/* unfinished data of a file called `path` (the saved state, and the data it is about) */
+static int unfinished(const char *path)
 {
-    char *stem = path_strip_ext(path);
-    const char *ext = path_ext(path);
+    char *wb = work_base(path), *st = xasprintf("%s.ulstate", wb), *part = xasprintf("%s.ulpart", wb);
+    int r = file_exists(st) && file_exists(part);
+    free(wb);
+    free(st);
+    free(part);
+    return r;
+}
+
+/* An earlier run may have saved this link as "name (N).ext" (because
+   "name.ext" already existed): find its unfinished data so that running the
+   same command again continues it instead of starting yet another copy. */
+static char *find_renamed_resume(http_session *s, const ul_config *cfg, const dl_job *job, const http_response *probe)
+{
+    char *stem = path_strip_ext(job->path);
+    const char *ext = path_ext(job->path);
     char *found = NULL;
     for (int i = 1; i < 1000 && !found; i++) {
         char *cand = xasprintf("%s (%d)%s", stem, i, ext);
-        char *wb = work_base(cand), *st = xasprintf("%s.ulstate", wb);
-        free(wb);
-        int has_state = file_exists(st), has_file = file_exists(cand);
-        if (has_state) {
-            size_t len;
-            char *data = read_file(st, &len);
-            const char *l = data ? strstr(data, "\nurl ") : NULL;
-            if (l) {
-                l += 5;
-                size_t e = strcspn(l, "\r\n");
-                if (strlen(url) == e && strncmp(l, url, e) == 0) found = cand;
-            }
-            free(data);
-        }
-        free(st);
-        if (!found) free(cand);
-        if (!has_state && !has_file) break;      /* numbering ends here */
+        int begun = unfinished(cand), has_file = file_exists(cand);
+        dl_job j = *job;
+        j.path = cand;
+        if (begun && dl_belongs(s, cfg, &j, probe)) found = cand;
+        else free(cand);
+        if (!begun && !has_file) break;          /* numbering ends here */
     }
     free(stem);
     return found;
+}
+
+/* The unfinished file in the download folder that was begun with exactly this link; NULL = none */
+static char *find_begun(const char *dir, const char *url)
+{
+    work_item *v = NULL;
+    char *found = NULL;
+    int n = work_list(dir, &v, 0);
+    for (int i = 0; i < n && !found; i++) {
+        dl_saved sv;
+        if (v[i].is_dir || !str_iends(v[i].path, ".ulstate") || !dl_saved_read(v[i].path, &sv)) continue;
+        if (strcmp(sv.url, url) == 0) {
+            char *base = xstrndup(v[i].path, strlen(v[i].path) - 8);
+            found = work_outside(base);
+            free(base);
+        }
+        dl_saved_free(&sv);
+    }
+    work_list_free(v, n);
+    return found;
+}
+
+/* The link of a paused download has expired: many servers then answer with a sign-in page or a
+   message, and call that a success. It must not take the place of what was already downloaded. */
+static int link_expired(const char *path, const char *url, const http_response *probe)
+{
+    char *wb = work_base(path), *st = xasprintf("%s.ulstate", wb);
+    dl_saved v;
+    int yes = 0;
+    if (unfinished(path) && dl_saved_read(st, &v)) {
+        int64_t total = probe->status == 206 ? probe->range_total : probe->content_length;
+        yes = strcmp(v.url, url) == 0 && total != v.total &&
+              is_error_answer(probe->content_type, total, path, v.type);
+        dl_saved_free(&v);
+    }
+    free(wb);
+    free(st);
+    return yes;
+}
+
+/* Sent compressed although that was not asked for: 1 = to be unpacked while downloading, 0 = it is
+   fine as it is (not compressed, or a .gz file whose compression the server announces), -1 = in a
+   way that cannot be unpacked */
+static int must_unpack(const http_response *r, const char *name)
+{
+    static const char *const packed[] = { ".gz", ".tgz", ".gzip", ".svgz", ".z", ".bz2", ".xz", ".zst", ".br" };
+    const char *enc = r->content_encoding, *ct = r->content_type ? r->content_type : "";
+    if (!enc || !*enc || _stricmp(enc, "identity") == 0) return 0;
+    for (size_t i = 0; i < sizeof packed / sizeof *packed; i++) if (str_iends(name, packed[i])) return 0;
+    if (str_istr(ct, "gzip") || str_istr(ct, "x-compress")) return 0;
+    return _stricmp(enc, "gzip") == 0 || _stricmp(enc, "x-gzip") == 0 || _stricmp(enc, "deflate") == 0 ? 1 : -1;
 }
 
 /* Same size is not enough to call a file "already downloaded". A finished
@@ -554,8 +613,20 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
         return 1;
     }
 
-    char *path;
-    if (forced_path) path = xstrdup(forced_path);
+    dl_job job = { .url = url, .headers = hd, .connections = cfg->connections, .chunk_size = chunk };
+    char *path = NULL;
+    if (!forced_path && is_web_page(probe.content_type)) {
+        /* (the name of the file is often in the answer that did not come) */
+        char *old = cfg->resume_path ? xstrdup(cfg->resume_path) : find_begun(cfg->out_dir ? cfg->out_dir : ".", url);
+        if (old && link_expired(old, url, &probe)) path = old;
+        else free(old);
+    }
+    if (!path && !forced_path && cfg->resume_path && unfinished(cfg->resume_path)) {
+        job.path = cfg->resume_path;            /* the window knows where it was saving to */
+        if (dl_belongs(s, cfg, &job, &probe)) path = xstrdup(cfg->resume_path);
+    }
+    if (path) { /* found */ }
+    else if (forced_path) path = xstrdup(forced_path);
     else if (cfg->out_name) {
         char *clean = sanitize_filename(path_basename(cfg->out_name));
         char *dir = category_folder(cfg, clean);
@@ -564,11 +635,50 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
         free(clean);
     } else path = pick_filename(cfg, url, &probe);
 
-    char *wb = work_base(path), *state = xasprintf("%s.ulstate", wb);
-    int resuming = file_exists(state);
-    free(wb);
+    if (link_expired(path, url, &probe)) {
+        tlog(t, LOG_ERR, "the server sent a web page or a message instead of the rest of this file: the link has "
+                         "probably expired, or the site wants you to sign in again.");
+        tlog(t, LOG_INFO, "  What was downloaded is kept. Download the file again from its website: it goes on from there.");
+        task_set_file(t, path_basename(path), path);
+        http_close(&probe);
+        free(path);
+        return 1;
+    }
+
+    int unpack = must_unpack(&probe, path);
+    if (unpack > 0) {
+        /* ask for it in the way that is unpacked on arrival: only whole, and the length is not known */
+        http_response whole;
+        int rq = http_request(s, url, hd, -1, -1, HTTP_TEXT, &whole, err, sizeof err);
+        if (rq == 0 && whole.status == 200) {
+            http_close(&probe);
+            probe = whole;
+            probe.content_length = -1;
+            job.unpack = 1;
+        } else {
+            if (rq == 0) http_close(&whole);
+            unpack = -1;
+        }
+        if (task_aborted(t)) { http_close(&probe); free(path); return 2; }
+    }
+    if (unpack < 0)
+        tlog(t, LOG_WARN, "the server sends this file compressed (%s) without being asked to: it is saved that way",
+             probe.content_encoding);
+
+    /* A file outside the hidden folder is only ever replaced when the user wants that. */
+    job.replace = cfg->overwrite || in_work_dir(path);
+    int fixed = forced_path && cfg->overwrite;           /* exactly this name, whatever is there */
     int probe_used = 0;                      /* read from by is_same_file */
-    free(state);
+    int resuming = unfinished(path);
+    job.path = path;
+    if (resuming && !fixed && !dl_belongs(s, cfg, &job, &probe)) {
+        /* another download that is paused: leave it alone */
+        char *u = find_renamed_resume(s, cfg, &job, &probe);
+        if (!u) u = unique_path(path);
+        free(path);
+        path = u;
+        resuming = 1;
+    }
     if (!resuming && file_exists(path)) {
         int64_t total = probe.status == 206 ? probe.range_total : probe.content_length;
         if (dir_exists(path) && forced_path) {
@@ -582,7 +692,7 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
             path = u;
         } else if (cfg->overwrite) {
             /* replaced when the download completes */
-        } else if (total >= 0 && file_size(path) == total &&
+        } else if (total >= 0 && !job.unpack && file_size(path) == total &&
                    is_same_file(s, url, hd, &probe, path, total, &probe_used)) {
             tlog(t, LOG_OK, "Already downloaded: %s", path);
             task_set_file(t, path_basename(path), path);
@@ -590,29 +700,35 @@ int download_url(http_session *s, ul_config *cfg, const char *url, const char *f
             http_close(&probe);
             free(path);
             return 0;
-        } else if (forced_path) {
-            /* The caller (a stream to merge, ...) uses exactly this name: an
-               old leftover there is replaced when the download completes,
-               never dodged with "name (1)" - that left the caller merging
-               the stale file. */
+        } else if (job.replace) {
+            /* an old leftover in the hidden folder (a stream to merge, ...): replaced */
         } else {
-            char *u = find_renamed_resume(path, url);
+            job.path = path;
+            char *u = find_renamed_resume(s, cfg, &job, &probe);
             if (!u) u = unique_path(path);
             free(path);
             path = u;
         }
     }
 
-    name_reserve(&path, !forced_path);       /* no two downloads into one file */
-    dl_job job;
-    job.url = url;
-    job.path = path;
-    job.headers = hd;
-    job.connections = cfg->connections;
-    job.chunk_size = chunk;
     if (probe_used) http_close(&probe);      /* partly read: the engine asks again */
-    int rc = dl_run(s, cfg, &job, probe_used ? NULL : &probe);   /* takes ownership of probe */
-    name_release(path);
+    int rc = DL_BUSY;
+    for (int i = 0; i < 50 && rc == DL_BUSY; i++) {
+        if (i) {                             /* another program was faster with this name */
+            if (fixed) break;
+            char *u = unique_path(path);
+            free(path);
+            path = u;
+        }
+        name_reserve(&path, !fixed);         /* no two downloads into one file */
+        job.path = path;
+        rc = dl_run(s, cfg, &job, probe_used || i ? NULL : &probe);   /* takes ownership of probe */
+        name_release(path);
+    }
+    if (rc == DL_BUSY) {
+        tlog(t, LOG_ERR, "another program is writing to %s", path);
+        rc = 1;
+    }
     free(path);
     return rc;
 }
@@ -678,6 +794,11 @@ int task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *ur
     }
     const char *err = j.err;
     if (j.rc == 0) return 0;
+    if (j.rc == 2) {
+        tlog(t, LOG_WARN, "%s could not be checked for viruses: the path of its folder is too long for Windows' check",
+             path_basename(path));
+        return 0;
+    }
     tlog(t, LOG_ERR, "%s: %s%s", path_basename(path), err, file_exists(path) ? "" : " - it was removed");
     return 1;
 }
@@ -692,6 +813,7 @@ int task_run(ul_task *t, ul_config *cfg)
        the state - tells that this is a resume. */
     int resuming = t->state == TS_PAUSED || t->done > 0;
     t->state = TS_RUNNING;
+    t->disk_full = 0;
     if (resuming) {           /* keep showing the old progress until the engine reports */
         t->speed = 0;
         t->eta = -1;

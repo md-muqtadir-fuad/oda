@@ -52,6 +52,34 @@ def ctrl_c(p, helper):
     return 0
 
 
+def run_with_memory(argv, mb, timeout, **kw):
+    """a program that may use `mb` MB and no more (Windows) -> exit code, output"""
+    import ctypes
+    import ctypes.wintypes as W
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_int64 * 2), ("flags", W.DWORD), ("b", ctypes.c_size_t * 2), ("c", W.DWORD),
+                    ("d", ctypes.c_size_t), ("e", W.DWORD * 2)]
+
+    class Limits(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("process", ctypes.c_size_t), ("job", ctypes.c_size_t),
+                    ("peak", ctypes.c_size_t * 2)]
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = W.HANDLE
+    job = W.HANDLE(k.CreateJobObjectW(None, None))
+    lim = Limits()
+    lim.basic.flags, lim.process = 0x100 | 0x2000, mb << 20      # the memory of the process; it ends with the job
+    if not k.SetInformationJobObject(job, 9, ctypes.byref(lim), ctypes.sizeof(lim)):
+        raise OSError(ctypes.get_last_error(), "SetInformationJobObject")
+    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    k.AssignProcessToJobObject(job, W.HANDLE(int(p._handle)))
+    try:
+        out = p.communicate(timeout=timeout)[0]
+    finally:
+        k.CloseHandle(job)
+    return p.returncode, out.decode("utf-8", "replace")
+
+
 def long_path(p):
     """p, usable by Python when it is longer than 260 characters"""
     return "\\\\?\\" + p if WIN else p

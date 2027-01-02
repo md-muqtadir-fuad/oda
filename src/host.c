@@ -339,10 +339,13 @@ static int window_show(void) { return 0; }
 
 /* Before taking a download over from the browser: can Open Download Accelerator really get
    it? Asks for the first byte with the browser's cookies, referer and
-   identity. A refusal (403, 401...) or a web page instead of the file
-   (a login wall) means "no" - the browser then keeps its own download. */
+   identity. A refusal (403, 401...), a web page instead of the file
+   (a login wall), or something else than what the browser is getting (`size`
+   bytes of type `mime`, -1 / NULL = not known; the answer to a form is another
+   one than that to a plain request) means "no" - the browser then keeps its
+   own download. */
 static int verify_download(const char *url, const char *ref, const char *ua, const char *cookie_file,
-                           const char *filename, int *status, char *err, size_t errlen)
+                           const char *filename, int64_t size, const char *mime, int *status, char *err, size_t errlen)
 {
     *status = 0;
     err[0] = 0;
@@ -361,11 +364,20 @@ static int verify_download(const char *url, const char *ref, const char *ua, con
         http_response r;
         if (http_request(s, url, NULL, 0, 0, 0, &r, err, errlen) == 0) {
             *status = r.status;
-            int page = r.content_type && str_istarts(r.content_type, "text/html") &&
-                       !(filename && (str_iends(filename, ".html") || str_iends(filename, ".htm")));
-            ok = (r.status == 200 || r.status == 206) && !page;
-            if (page && ok == 0 && (r.status == 200 || r.status == 206))
+            int64_t total = r.status == 206 ? r.range_total : r.content_length;
+            const char *name = filename ? filename : "";
+            /* without the browser's word for it: anything but a text, unless the name says so */
+            const char *expect = mime && *mime ? mime : _stricmp(path_ext(name), ext_for_content_type(r.content_type))
+                                 ? "application/octet-stream" : r.content_type;
+            int got = r.status == 200 || r.status == 206;
+            int page = got && is_web_page(r.content_type) && !(str_iends(name, ".html") || str_iends(name, ".htm"));
+            int other = got && !page && (size > 0 && total >= 0 ? total != size
+                                         : is_error_answer(r.content_type, total, name, expect));
+            ok = got && !page && !other;
+            if (page)
                 snprintf(err, errlen, "the server sent a web page instead of the file (sign-in needed?)");
+            else if (other)
+                snprintf(err, errlen, "the server sends this file to the browser only");
             else if (!ok)
                 snprintf(err, errlen, "the server refused Open Download Accelerator (HTTP %d)", r.status);
             http_close(&r);
@@ -456,14 +468,19 @@ static void handle(const char *msg, sbuf *resp)
             char *qual = json_str(json_find(msg, "quality"));
             char *cookies = write_cookie_file(msg);
             char *verify = json_str(json_find(msg, "verify"));
+            char *size = json_str(json_find(msg, "size")), *mime = json_str(json_find(msg, "mime"));
             if (mode && strcmp(mode, "auto") && strcmp(mode, "direct") && strcmp(mode, "ytdlp")) {
                 free(mode);
                 mode = NULL;
             }
             int status = 0;
             char verr[256] = "";
-            if (verify && !strcmp(verify, "true") &&
-                !verify_download(url, ref, ua, cookies, name, &status, verr, sizeof verr)) {
+            int fine = !verify || strcmp(verify, "true") != 0 ||
+                       verify_download(url, ref, ua, cookies, name, size ? _strtoi64(size, NULL, 10) : -1, mime,
+                                       &status, verr, sizeof verr);
+            free(size);
+            free(mime);
+            if (!fine) {
                 /* the browser keeps this download */
                 if (cookies) file_delete(cookies);
                 sb_puts(resp, "{\"ok\":false,\"error\":");

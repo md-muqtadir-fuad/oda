@@ -1362,6 +1362,8 @@ typedef struct {
 
     /* pieces */
     uint8_t      *have;
+    uint8_t      *kept;          /* pieces from an earlier run, read again at the end; NULL = none (left) */
+    disk_claim   *claim;         /* the room it still needs */
     int           nhave;
     int64_t       have_bytes, start_bytes;
     uint16_t     *avail;
@@ -1434,6 +1436,7 @@ static void bt_fail(bt *b, const char *fmt, ...)
     vsnprintf(b->fatal_msg, sizeof b->fatal_msg, fmt, ap);
     va_end(ap);
     b->fatal = 1;
+    if (b->target && disk_full(b->target)) b->t->disk_full = 1;
 }
 
 /* ================================================================== */
@@ -3410,6 +3413,48 @@ static int recheck(bt *b)
     return rc;
 }
 
+/* The pieces an earlier run has left were right when they were written. Since then the power may have
+   gone off before they were on the disk, or something else has written to the file: before the
+   torrent counts as complete they are read again. Returns how many are damaged (they are taken
+   off the list, to be downloaded again), -2 = aborted. */
+static int verify_kept(bt *b)
+{
+    if (!b->kept) return 0;
+    meta *m = &b->m;
+    uint8_t *buf = xmalloc((size_t)m->plen);
+    double last = now_sec();
+    int bad = 0, done = 0, all = 0;
+    for (int i = 0; i < m->np; i++) all += bit_get(b->kept, i);
+    for (int i = 0; i < m->np; i++) {
+        if (!bit_get(b->kept, i)) continue;
+        if (task_aborted(b->t)) { free(buf); return -2; }
+        int len = piece_len(b, i);
+        uint8_t h[20];
+        if (stor_io(m, (int64_t)i * m->plen, buf, len, 0) != 0 || !sha1(buf, (size_t)len, h) ||
+            memcmp(h, m->hashes + (size_t)i * 20, 20) != 0) {
+            bit_clr(b->have, i);
+            b->nhave--;
+            b->have_bytes -= len;
+            bad++;
+        }
+        done++;
+        if (now_sec() - last > 0.5) {
+            last = now_sec();
+            task_set_stage(b->t, "checking files %d%%", (int)((int64_t)done * 100 / all));
+            task_progress(b->t);
+        }
+    }
+    free(buf);
+    free(b->kept);
+    b->kept = NULL;
+    if (bad) {
+        b->start_bytes = b->start_bytes > b->have_bytes ? b->have_bytes : b->start_bytes;
+        tlog(b->t, LOG_WARN, "  %d piece%s from earlier %s damaged on the disk - downloading %s again", bad,
+             bad == 1 ? "" : "s", bad == 1 ? "was" : "were", bad == 1 ? "it" : "them");
+    }
+    return bad;
+}
+
 static int name_unusable(const char *s)
 {
     for (; *s; s++) if (*s != '.' && *s != ' ') return 0;
@@ -3519,9 +3564,13 @@ static int setup_meta(bt *b, const char *state_name, const uint8_t *bits, size_t
             if (bit_get(b->have, i)) { b->nhave++; b->have_bytes += piece_len(b, i); }
         if (changed) tlog(b->t, LOG_WARN, "  %d file%s changed or went missing since last time - downloading %s again",
                           changed, changed == 1 ? "" : "s", changed == 1 ? "it" : "them");
-        if (b->nhave)
-            tlog(b->t, LOG_DIM, "  resuming at %.1f%% (%s already verified)", 100.0 * (double)b->have_bytes / (double)m->total,
+        if (b->nhave) {
+            tlog(b->t, LOG_DIM, "  resuming at %.1f%% (%s already downloaded)", 100.0 * (double)b->have_bytes / (double)m->total,
                  fmt_size(b->have_bytes, a, sizeof a));
+            b->kept = xmalloc((size_t)nb);
+            memcpy(b->kept, b->have, (size_t)nb);
+            if (b->nhave == np && verify_kept(b) == -2) return -2;
+        }
     } else if (foreign) {
         char *was = xstrdup(b->top);
         pick_unique_top(b);
@@ -3554,9 +3603,10 @@ static int setup_meta(bt *b, const char *state_name, const uint8_t *bits, size_t
         return 0;
     }
 
-    int64_t need = m->total - b->have_bytes, fr = disk_free(b->target);
-    if (fr >= 0 && fr < need) {
-        bt_fail(b, "not enough disk space (need %s, have %s)", fmt_size(need, a, sizeof a), fmt_size(fr, c, sizeof c));
+    int64_t need = m->total - b->have_bytes, room;
+    b->claim = disk_claim_new(b->target, need, &room);
+    if (!b->claim) {
+        bt_fail(b, "not enough disk space (need %s, have %s)", fmt_size(need, a, sizeof a), fmt_size(room, c, sizeof c));
         return -1;
     }
     int r = stor_prepare(m, b->t);
@@ -3575,6 +3625,7 @@ static void publish(bt *b, int force)
     ul_task *t = b->t;
     if (!force && b->now - b->t_pub < 0.5) return;
     b->t_pub = b->now;
+    disk_claim_set(b->claim, b->m.total - b->have_bytes);
     b->speed = speedo_add(&b->sp, b->now, b->down);
     int np = b->m.np;
     unsigned char map[UL_SEGVIEW];
@@ -3880,8 +3931,9 @@ static void bt_free(bt *b)
     while (b->nact) act_remove(b, b->nact - 1);
     for (int i = 0; i < b->ntr; i++) free(b->tr[i].url);
     meta_free(&b->m);
-    free(b->have); free(b->avail); free(b->slot); free(b->c);
+    free(b->have); free(b->kept); free(b->avail); free(b->slot); free(b->c);
     free(b->md); free(b->md_st); free(b->md_from);
+    disk_claim_end(b->claim);
     free(b->top); free(b->target); free(b->state_path); free(b->dn);
     free(b->iobuf);
     free(b);
@@ -3900,7 +3952,14 @@ static int bt_main(bt *b)
         b->now = now_sec();
         if (task_aborted(t)) { rc = 2; break; }
         if (b->fatal) { rc = 1; break; }
-        if (b->have_meta && b->nhave == b->m.np) { rc = 0; break; }
+        if (b->have_meta && b->nhave == b->m.np) {
+            int bad = verify_kept(b);
+            if (bad == 0) { rc = 0; break; }
+            if (bad < 0) { rc = 2; break; }
+            b->now = b->t_last_data = b->t_last_peer = now_sec();
+            b->dirty = 1;
+            for (int i = 0; i < b->npeers; i++) update_interest(b, b->p[i]);
+        }
 
         helpers_tick(b);
         connect_more(b);

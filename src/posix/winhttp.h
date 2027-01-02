@@ -53,6 +53,7 @@
 #define WINHTTP_QUERY_LAST_MODIFIED           11
 #define WINHTTP_QUERY_STATUS_CODE             19
 #define WINHTTP_QUERY_RAW_HEADERS_CRLF        22
+#define WINHTTP_QUERY_CONTENT_ENCODING        29
 #define WINHTTP_QUERY_LOCATION                33
 #define WINHTTP_QUERY_RETRY_AFTER             36
 #define WINHTTP_QUERY_SET_COOKIE              43

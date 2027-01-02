@@ -124,6 +124,39 @@ def t_quality_args():
     report("quality reaches yt-dlp (-q 720, -q audio)", bool(ok), "formats=%s" % seen)
 
 
+def t_two_videos_one_name():
+    """two different videos under the same name (-o, or the same title): the second one is not "already downloaded"
+    and does not take the first one's place; the same video again is"""
+    d, exe = setup("onename")
+    srv = os.path.join(d, "srv")
+    for i, n in enumerate(("aaa.bin", "bbb.bin")):
+        make_file_fast(os.path.join(srv, n), 50000, i + 1)
+    S = Server(srv)
+    try:
+        for label, title, opts in (("-o lecture", "Title %s", ["-o", "lecture"]), ("the same title", "Video by someone", [])):
+            out = os.path.join(d, "out-" + label.split()[-1])
+
+            def get(vid):
+                one = ulvid([S.url("/f/%s.bin" % vid)], ext="mp4", title=title % vid if "%s" in title else title, vid=vid)
+                return run(["--ytdlp", "-d", out] + opts + ["https://example.com/watch?v=" + vid], os.path.join(d, "cwd"), 60,
+                           env=env_with_fake(d, one), exe=exe)[:2]
+
+            def have():
+                return sorted(sha(os.path.join(out, f)) for f in os.listdir(out) if os.path.isfile(os.path.join(out, f)))
+            want = [sha(os.path.join(srv, n)) for n in ("aaa.bin", "bbb.bin")]
+            get("aaa")
+            first = have()
+            rc, o = get("bbb")
+            both = have()
+            rc2, o2 = get("bbb")
+            report("two videos, %s: both are kept" % label, first == want[:1] and rc == 0 and both == sorted(want),
+                   "rc=%s %s %s" % (rc, sorted(os.listdir(out)), tail(o, 2)))
+            report("... the second one again: already there", rc2 == 0 and have() == sorted(want) and "lready" in str(o2),
+                   "rc=%s %s %s" % (rc2, sorted(os.listdir(out)), tail(o2, 2)))
+    finally:
+        S.stop()
+
+
 def t_output_name_without_extension():
     """-o clip gets the video's extension; two streams are merged into a name ffmpeg can tell the format of"""
     d, exe = setup("outname")
@@ -263,7 +296,7 @@ def t_unsolved_puzzle_updates_ytdlp():
 
 
 TESTS = [t_unsolved_puzzle_updates_ytdlp, t_vext_traversal, t_title_newline, t_cmdline_roundtrip, t_planted_ytdlp, t_quality_args, t_formats_heights,
-         t_output_name_without_extension, t_clean_up_while_joining,
+         t_two_videos_one_name, t_output_name_without_extension, t_clean_up_while_joining,
          t_outdated_ytdlp_updates_and_retries]
 
 if __name__ == "__main__":

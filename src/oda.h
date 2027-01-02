@@ -104,6 +104,8 @@ typedef struct {
     int     max_height;       /* video quality cap (e.g. 720), 0 = best, UL_AUDIO_ONLY */
     int     by_category;      /* save into out_dir\<Category>\ by file type */
     int     scan;             /* have the antivirus check finished files (task_run sets it) */
+    char   *resume_path;      /* the file this download was saving to when it was stopped (the window's list) */
+    const char *source;       /* not owned: which video of a site is being downloaded ("youtube:abc") */
     char   *out_name;         /* -o: output file name                   */
     char   *out_dir;          /* -d: output folder                      */
     char   *user_agent;
@@ -152,6 +154,7 @@ struct ul_task {
     volatile LONG   conns;    /* active connections / peers    */
     volatile LONG   state;    /* TS_*                          */
     volatile LONG   checking; /* 1 = saved, the antivirus is looking at it */
+    volatile LONG   disk_full; /* 1 = it failed because the disk is full: the next ones would, too */
 
     CRITICAL_SECTION lock;    /* guards everything below       */
     char  *name;              /* display name                  */
@@ -168,6 +171,7 @@ int      task_run(ul_task *t, ul_config *cfg);
 int      task_aborted(const ul_task *t);
 void     task_sleep(const ul_task *t, DWORD ms);
 void     task_set_file(ul_task *t, const char *name, const char *path);
+char    *task_file(ul_task *t);              /* a copy of t->path */
 void     task_set_stage(ul_task *t, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
 void     task_reset_progress(ul_task *t);
 void     task_progress(ul_task *t);          /* fields updated -> notify front-end */
@@ -198,6 +202,12 @@ extern int g_tty;               /* stdout is a console               */
 /* util.c                                                              */
 /* ------------------------------------------------------------------ */
 void   *xmalloc(size_t n);
+void   *try_malloc(size_t n);                /* NULL when there is no memory */
+int     memory_short(void);                  /* memory is missing right now: use less */
+#define MEMORY_RESERVE ((size_t)16 << 20)    /* never used for more connections */
+int     memory_room(size_t n);               /* is there that much left? 0 = no, memory is short */
+void    memory_low(void);                    /* ... noticed by somebody else, e.g. Windows' own functions */
+extern void (*g_last_words)(void);           /* called before the program ends for lack of memory; NULL = nothing */
 void   *xcalloc(size_t a, size_t b);
 void   *xrealloc(void *p, size_t n);
 char   *xstrdup(const char *s);
@@ -285,18 +295,27 @@ int     dir_exists(const char *p);
 int64_t file_size(const char *p);
 int     file_sha256(const char *p, char hex[65]);   /* lower-case hex; 0 ok, -1 cannot read */
 int     file_delete(const char *p);
-/* which server version a finished file is (hidden NTFS stream; dates untouched) */
+/* a few words kept with a finished file (a hidden NTFS stream, on Linux an extended attribute;
+   dates and contents untouched) */
+void    file_note_write(const char *p, const char *what, const char *text);
+char   *file_note_read(const char *p, const char *what);      /* NULL = none */
+/* which server version a finished file is, in such a note */
 void    file_meta_write(const char *p, const char *etag, const char *lastmod);
+char   *file_meta_get(const char *p, const char *key);        /* "etag", "lastmod"; NULL = not noted */
 int     file_meta_matches(const char *p, const char *etag, const char *lastmod); /* 1 / 0 / -1 unknown */
 /* Windows' attachment check for a finished download from `url` (NULL = not from a
    web address): the installed antivirus scans it and it gets the "downloaded from the
-   internet" mark. 0 = fine (or it could not be checked), 1 = removed or refused:
-   err says why. */
+   internet" mark. 0 = fine (or there is no antivirus), 1 = removed or refused:
+   err says why, 2 = the path is too long for Windows' check. */
 int     file_scan(const char *path, const char *url, char *err, size_t errlen);
 /* file_scan for a download, when its cfg->scan is on; shows that it is waiting (t->checking,
    the stage) and logs a refusal */
 int     task_scan(ul_task *t, const ul_config *cfg, const char *path, const char *url);
-int     file_rename(const char *from, const char *to);
+int     file_rename(const char *from, const char *to);      /* a file called `to` is replaced */
+int     file_rename_new(const char *from, const char *to);  /* ...is left alone: 1 = there is one, 0 ok, -1 error */
+/* A finished file gets its name. A file that has appeared there meanwhile belongs to somebody
+   else: unless `replace`, it stays and *path becomes "name (1).ext". 0 ok, -1 error */
+int     file_place(const char *from, char **path, int replace);
 int     dir_create(const char *p);
 int     dir_remove(const char *p);
 FILE   *fopen_u8(const char *p, const char *mode);
@@ -306,6 +325,8 @@ char   *unique_path(const char *path);
    same drive, so a finished file only has to be renamed, and no cleaner of
    the system's temporary files takes it away. */
 #define WORK_DIR ".oda-temp"
+int     in_work_dir(const char *path);
+void    dir_clear(const char *dir, const char *keep);      /* delete the files in it, except `keep` (may be NULL) */
 char   *work_base(const char *path);         /* <folder>\.oda-temp\<name>: add ".ulpart", ".ulstate", ... */
 int     work_make(const char *base);         /* create the folder `base` is in */
 void    work_tidy(const char *path);         /* remove that folder when nothing is left in it */
@@ -320,6 +341,16 @@ int     work_list(const char *dir, work_item **v, int n);   /* adds the unfinish
 int     work_remove(const work_item *w);
 void    work_list_free(work_item *v, int n);
 int64_t disk_free(const char *dir_or_file);
+char   *disk_of(const char *path);           /* which disk it is on: a text to compare */
+int     disk_full(const char *path);         /* nothing left (why a write failed) */
+#define DISK_RESERVE (20 << 20)
+int     disk_low(const char *path, int64_t need);   /* only the reserve is left (`need` more to write, -1 = unknown): stop */
+/* `need` more bytes will be written to `path`: NULL = not enough room next to what the other running
+   downloads still need. *room = what there is for this one, -1 = not known */
+typedef struct disk_claim disk_claim;
+disk_claim *disk_claim_new(const char *path, int64_t need, int64_t *room);
+void    disk_claim_set(disk_claim *c, int64_t need);
+void    disk_claim_end(disk_claim *c);
 char   *exe_dir(void);
 char   *downloads_dir(void);
 char   *find_tool(const char *exe_name);      /* "yt-dlp.exe", "ffmpeg.exe"...; without ".exe" on Linux */
@@ -346,8 +377,9 @@ static inline int64_t share_of(int64_t total, int i, int n)
 }
 void cmd_append_arg(sbuf *b, const char *arg);
 int  run_process(const char *cmdline, char **captured_stdout, const ul_task *t);
-int  ffmpeg_merge(const char *ffmpeg, const char *video, const char *audio, const char *out, const ul_task *t);
-int  ffmpeg_remux(const char *ffmpeg, const char *in, const char *out, const ul_task *t);
+/* *out is the file's name in the end, see file_place() */
+int  ffmpeg_merge(const char *ffmpeg, const char *video, const char *audio, char **out, int replace, const ul_task *t);
+int  ffmpeg_remux(const char *ffmpeg, const char *in, char **out, int replace, const ul_task *t);
 
 /* headers */
 void headers_set(ul_headers *h, const char *name, const char *value);
@@ -377,6 +409,7 @@ typedef struct {
     int64_t   range_total;      /* from Content-Range, -1 = unknown    */
     char     *content_type;
     char     *content_disposition;
+    char     *content_encoding;
     char     *etag;
     char     *last_modified;
     char     *final_url;        /* URL after redirects                 */
@@ -385,6 +418,7 @@ typedef struct {
 
 #define HTTP_TEXT  1  /* allow compressed responses (for playlists/pages) */
 #define HTTP_SMALL 2  /* http_get_body: refuse bodies over 4 MB (tracker replies...) */
+#define HTTP_MEDIA 4  /* http_get_body: refuse a web page or an error message (part of a video is wanted) */
 
 http_session    *http_session_new(const ul_config *cfg, ul_task *t);
 void             http_session_free(http_session *s);
@@ -399,6 +433,10 @@ void             http_session_set_origin(http_session *s, const char *url);
 ul_task         *http_task(http_session *s);
 const ul_config *http_cfg(http_session *s);
 int              http_aborted(http_session *s);
+int              is_web_page(const char *content_type);        /* text/html */
+/* An answer of this kind and size (-1 = unknown) instead of the file `name`: a sign-in page,
+   "this link has expired", ... `expected` is the type the file had before, NULL = not known */
+int              is_error_answer(const char *content_type, int64_t size, const char *name, const char *expected);
 /* from < 0: no Range header. to < 0: open-ended range. Returns 0 on success,
    -1 on an error worth retrying, -2 on one that retrying cannot fix
    (invalid link, redirect loop, server requires FTPS...). */
@@ -435,11 +473,26 @@ typedef struct {
     const ul_headers *headers;      /* may be NULL                        */
     int               connections;
     int64_t           chunk_size;   /* max bytes per HTTP request, 0=none */
+    int               unpack;       /* the server compresses the file on the way (Content-Encoding) */
+    int               replace;      /* a file called `path` is replaced (else "name (1)", see file_place) */
 } dl_job;
 
 /* probe (optional) is a response to GET url with "Range: bytes=0-";
-   ownership passes to dl_run. Returns 0 ok, 1 error, 2 paused. */
+   ownership passes to dl_run. Returns 0 ok, 1 error, 2 paused, DL_BUSY = another
+   program is saving to this name. task_file() is the finished file. */
+#define DL_BUSY 3
 int dl_run(http_session *s, const ul_config *cfg, const dl_job *job, http_response *probe);
+/* There is unfinished data called job->path: is it this file's? Yes if it was begun with the same link
+   (or is the same video of a site). Another link may still lead to the same file, e.g. with a new token:
+   then size, version tag and - without one - a piece of the data must agree. */
+int dl_belongs(http_session *s, const ul_config *cfg, const dl_job *job, const http_response *probe);
+/* what is noted with unfinished data, in "<base>.ulstate" */
+typedef struct {
+    char   *url, *source, *type;    /* NULL = not noted */
+    int64_t total;
+} dl_saved;
+int  dl_saved_read(const char *state, dl_saved *v);      /* 0 = there is none */
+void dl_saved_free(dl_saved *v);
 
 /* ------------------------------------------------------------------ */
 /* hls.c - HLS (m3u8) streams                                          */
@@ -494,7 +547,8 @@ int torrent_run(http_session *s, ul_config *cfg, const char *source,
 /* task.c - dispatch                                                   */
 /* ------------------------------------------------------------------ */
 /* Download any URL: direct file (http/https/ftp), HLS playlist, torrent,
-   or (when allow_extract) a web page handed to yt-dlp. */
+   or (when allow_extract) a web page handed to yt-dlp. Saves to forced_path when given: one in the
+   hidden folder is replaced, another one only with cfg->overwrite. task_file() is the file it became. */
 int download_url(http_session *s, ul_config *cfg, const char *url,
                  const char *forced_path, const ul_headers *hd,
                  int64_t chunk, int allow_extract);

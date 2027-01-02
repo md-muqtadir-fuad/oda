@@ -99,9 +99,13 @@ static void jar_store(http_session *s, const char *url, const char *sc)
         free(attr);
         p += al;
     }
-    /* a site may set a cookie for itself or a parent domain, never another */
+    /* a site may set a cookie for itself or a parent domain, never another - and not for a whole
+       top-level domain ("com") or part of an IP address */
     int host_only = !domain;
-    if (domain && !host_matches(host, domain)) { free(name); free(value); free(domain); free(host); return; }
+    const char *last = strrchr(host, '.');
+    int wide = domain && _stricmp(host, domain) != 0 &&
+               (!strchr(domain, '.') || (last && isdigit((unsigned char)last[1])));
+    if (domain && (wide || !host_matches(host, domain))) { free(name); free(value); free(domain); free(host); return; }
     if (!domain) domain = xstrdup(host);
     free(host);
     EnterCriticalSection(&s->lock);
@@ -172,7 +176,7 @@ static HINTERNET open_winhttp(const char *proxy)
     if (h) {
         /* We want many parallel TCP connections to the same server. HTTP/2
            is left off on purpose: it would multiplex everything over one socket. */
-        DWORD v = 128;
+        DWORD v = 1024;              /* all that the settings allow: further ones would only wait and time out */
         WinHttpSetOption(h, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &v, sizeof v);
         WinHttpSetOption(h, WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER, &v, sizeof v);
     }
@@ -309,6 +313,18 @@ static char *wide_header_to_u8(const wchar_t *w, int raw)
         }
     }
     return w_to_u8(w);
+}
+
+/* did Windows run out of memory? */
+static int no_memory(DWORD e)
+{
+#ifdef _WIN32
+    return e == ERROR_NOT_ENOUGH_MEMORY || e == ERROR_OUTOFMEMORY || e == ERROR_NO_SYSTEM_RESOURCES ||
+           e == ERROR_COMMITMENT_LIMIT || e == WSAENOBUFS;
+#else
+    (void)e;
+    return 0;
+#endif
 }
 
 static char *query_header(HINTERNET h, DWORD what, int raw)
@@ -507,16 +523,23 @@ static int request_once(http_session *s, const char *url, const ul_headers *hd,
 
     /* cookies the site sets (on a redirect, a confirmation page...) come
        back with the next requests of this download */
+    DWORD cap = 4096 * sizeof(wchar_t);
+    wchar_t *sc = xmalloc(cap);
     for (DWORD idx = 0; idx < JAR_MAX;) {
-        wchar_t sc[4096];
-        DWORD len = sizeof sc, before = idx;
-        if (!WinHttpQueryHeaders(r->hRequest, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, sc, &len, &idx))
-            break;                                     /* none left (or one too long: skipped) */
+        DWORD len = cap, before = idx;
+        if (!WinHttpQueryHeaders(r->hRequest, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, sc, &len, &idx)) {
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || len <= cap || len > 1 << 20) break;   /* none left */
+            cap = len;
+            sc = xrealloc(sc, cap);
+            idx = before;
+            continue;
+        }
         char *u8 = w_to_u8(sc);
-        jar_store(s, url, u8);
+        if (strcspn(u8, ";") <= 4096) jar_store(s, url, u8);   /* (browsers ignore longer ones, too) */
         free(u8);
         if (idx == before) break;
     }
+    free(sc);
 
     DWORD st = 0, sz = sizeof st;
     WinHttpQueryHeaders(r->hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -575,12 +598,14 @@ static int request_once(http_session *s, const char *url, const ul_headers *hd,
     }
     r->content_type = query_header(r->hRequest, WINHTTP_QUERY_CONTENT_TYPE, 0);
     r->content_disposition = query_header(r->hRequest, WINHTTP_QUERY_CONTENT_DISPOSITION, 1);
+    r->content_encoding = query_header(r->hRequest, WINHTTP_QUERY_CONTENT_ENCODING, 0);
     r->etag = query_header(r->hRequest, WINHTTP_QUERY_ETAG, 0);
     r->last_modified = query_header(r->hRequest, WINHTTP_QUERY_LAST_MODIFIED, 0);
     return 0;
 
 werr:;
     DWORD e = GetLastError();
+    if (no_memory(e)) memory_low();
     win_errstr(e, err, errlen);
     free(path);
     http_close(r);
@@ -691,10 +716,40 @@ void http_close(http_response *r)
     if (r->hConnect) WinHttpCloseHandle(r->hConnect);
     free(r->content_type);
     free(r->content_disposition);
+    free(r->content_encoding);
     free(r->etag);
     free(r->last_modified);
     free(r->final_url);
     memset(r, 0, sizeof *r);
+}
+
+int is_web_page(const char *ct) { return ct && (str_istarts(ct, "text/html") || str_istarts(ct, "application/xhtml")); }
+
+int is_error_answer(const char *ct, int64_t size, const char *name, const char *expected)
+{
+    static const char *const words[] = { "application/json", "application/problem+json", "application/xml", "text/" };
+    const char *ext = path_ext(name);
+    if (!ct || !*ct) return 0;
+    size_t tl = strcspn(ct, "; \t");
+    if (expected && *expected) {
+        if (strcspn(expected, "; \t") == tl && _strnicmp(ct, expected, tl) == 0) return 0;
+    } else if (str_istarts(ext, ".htm") || str_istarts(ext, ".xht") || str_istarts(ext, ".mht") ||
+               _stricmp(ext, ext_for_content_type(ct)) == 0) return 0;
+    if (is_web_page(ct)) return 1;
+    for (size_t i = 0; i < sizeof words / sizeof *words; i++)
+        if (str_istarts(ct, words[i])) return expected && *expected && size < 1 << 20;
+    return 0;
+}
+
+/* a page or a message where a piece of a video should be (some servers name the type of
+   their pieces wrongly: the contents decide) */
+static int not_media(const char *ct, const char *b, size_t n)
+{
+    size_t i = n >= 3 && memcmp(b, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;
+    while (i < n && isspace((unsigned char)b[i])) i++;
+    if (i + 1 >= n) return 0;
+    if (is_web_page(ct)) return b[i] == '<' && (isalpha((unsigned char)b[i + 1]) || b[i + 1] == '!' || b[i + 1] == '?');
+    return ct && str_istr(ct, "json") && b[i] == '{';
 }
 
 /* Fetch a whole (small) resource into memory, with retries. */
@@ -728,7 +783,9 @@ char *http_get_body(http_session *s, const char *url, const ul_headers *hd,
             DWORD got;
             if (http_read(&r, chunk, 65536, &got) != 0) {
                 ok = 0;
-                win_errstr(GetLastError(), err, errlen);
+                DWORD e = GetLastError();
+                if (no_memory(e)) memory_low();
+                win_errstr(e, err, errlen);
                 break;
             }
             if (!got) break;
@@ -765,6 +822,10 @@ char *http_get_body(http_session *s, const char *url, const ul_headers *hd,
                 b.len = n;
                 b.s[n] = 0;                        /* still a C string for playlists */
             }
+        }
+        if (ok && (flags & HTTP_MEDIA) && not_media(r.content_type, b.s, b.len)) {
+            ok = 0;
+            snprintf(err, errlen, "the server sent a message instead (the link may have expired)");
         }
         if (ok && final_url) *final_url = xstrdup(r.final_url ? r.final_url : url);
         http_close(&r);

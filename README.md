@@ -34,7 +34,8 @@
 - Has the installed antivirus check every finished file
 - Keeps itself and yt-dlp up to date (asks before updating itself)
 - Window with dark and light theme, tray icon and command line
-- **Small:** about 500 KB, nothing else to install; the portable version is a zip under 0.5 MB
+- **Small:** the window and the command line together are about 1 MB, nothing else to install; the portable
+  version is a zip under 0.5 MB
 
 ## Install on Windows
 

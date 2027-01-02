@@ -34,16 +34,24 @@ typedef struct {
     int64_t  seq;          /* media sequence number (default IV) */
     int64_t  br_off, br_len;
     double   dur;
+    int      map;          /* index into maps, -1 = none */
 } hls_seg;
+
+/* what a player needs before the segments (#EXT-X-MAP): a stream may have several, e.g. one for
+   the advertisements in it */
+typedef struct {
+    char    *url;
+    int64_t  off, len;
+    int      key;
+} hls_map;
 
 typedef struct {
     hls_seg *segs;
     int      nsegs, segcap;
     hls_key *keys;
     int      nkeys, keycap;
-    char    *map_url;
-    int64_t  map_off, map_len;
-    int      map_key;
+    hls_map *maps;
+    int      nmaps;
     int      endlist;
     double   duration;
 } hls_media;
@@ -175,12 +183,10 @@ static int parse_media(const char *text, const char *base, hls_media *m)
 {
     char *buf = xstrdup(text), *cur = buf, *line;
     int64_t seq0 = 0, next_off = 0, br_len = -1, br_off = -1;
-    int cur_key = -1, idx = 0;
+    int cur_key = -1, cur_map = -1, idx = 0;
     double dur = 0;
     char *last_url = NULL;
     memset(m, 0, sizeof *m);
-    m->map_key = -1;
-    m->map_len = -1;
 
     while ((line = next_line(&cur)) != NULL) {
         if (!*line) continue;
@@ -213,19 +219,28 @@ static int parse_media(const char *text, const char *base, hls_media *m)
             const char *at = line + 11;
             char *uri = hls_attr(at, "URI"), *br = hls_attr(at, "BYTERANGE");
             if (uri) {
-                free(m->map_url);
-                m->map_url = url_resolve(base, uri);
-                m->map_key = cur_key;
-                m->map_len = -1;                    /* a new map is whole unless it says otherwise */
-                m->map_off = 0;
+                hls_map mp = { url_resolve(base, uri), 0, -1, cur_key };    /* whole unless it says otherwise */
                 if (br) {
                     long long l = 0, o = 0;
                     int k = sscanf(br, "%lld@%lld", &l, &o);
                     /* only sane ranges: positive length, no overflow */
                     if (k >= 1 && l > 0 && o >= 0 && o <= INT64_MAX - l) {
-                        m->map_len = l;
-                        m->map_off = k == 2 ? o : 0;
+                        mp.len = l;
+                        mp.off = k == 2 ? o : 0;
                     }
+                }
+                /* the same one is often named again after every break */
+                for (cur_map = 0; cur_map < m->nmaps; cur_map++) {
+                    const hls_map *o = &m->maps[cur_map];
+                    if (o->off == mp.off && o->len == mp.len && !strcmp(o->url, mp.url) &&
+                        (o->key == mp.key || (o->key >= 0 && mp.key >= 0 && m->keys[o->key].uri && m->keys[mp.key].uri &&
+                                              !strcmp(m->keys[o->key].uri, m->keys[mp.key].uri) &&
+                                              !memcmp(m->keys[o->key].iv, m->keys[mp.key].iv, 16)))) break;
+                }
+                if (cur_map < m->nmaps) free(mp.url);
+                else {
+                    m->maps = xrealloc(m->maps, sizeof *m->maps * (size_t)(m->nmaps + 1));
+                    m->maps[m->nmaps++] = mp;
                 }
             }
             free(uri);
@@ -245,6 +260,7 @@ static int parse_media(const char *text, const char *base, hls_media *m)
             hls_seg *sg = &m->segs[m->nsegs++];
             sg->url = url_resolve(base, line);
             sg->key = cur_key;
+            sg->map = cur_map;
             sg->seq = (int64_t)((uint64_t)seq0 + (uint64_t)idx++);   /* wraps, never overflows */
             sg->dur = dur;
             sg->br_len = br_len;
@@ -269,10 +285,89 @@ static void media_free(hls_media *m)
 {
     for (int i = 0; i < m->nsegs; i++) free(m->segs[i].url);
     for (int i = 0; i < m->nkeys; i++) free(m->keys[i].uri);
+    for (int i = 0; i < m->nmaps; i++) free(m->maps[i].url);
     free(m->segs);
     free(m->keys);
-    free(m->map_url);
+    free(m->maps);
     memset(m, 0, sizeof *m);
+}
+
+/* ------------------------------------------------------------------ */
+/* which stream is it?                                                 */
+/* ------------------------------------------------------------------ */
+/* The address of the playlist does not tell: "player.m3u8?id=1" and "?id=2" are different videos,
+   "x.m3u8?token=a" and "?token=b" the same one, and a live stream has other segments every time.
+   The list of segments does. `strict` is made from the whole list, `loose` leaves out servers and
+   everything behind a "?". Equal strict: the same stream. Only equal loose: probably, a piece of the
+   data has to be compared. `link` stands for the address the user gave. */
+typedef struct { char *path, *text, strict[17], loose[17], link[17]; int n; } stream_id;
+
+static uint64_t hash_add(uint64_t h, const void *p, size_t n)         /* FNV-1a */
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+static void hash_url(const char *u, uint64_t *strict, uint64_t *loose)
+{
+    const char *p = strstr(u, "://");
+    p = p ? p + 3 : u;
+    p += strcspn(p, "/?#");
+    *strict = hash_add(*strict, u, strlen(u) + 1);
+    *loose = hash_add(*loose, p, strcspn(p, "?#"));
+    *loose = hash_add(*loose, "", 1);
+}
+
+static void stream_id_make(stream_id *id, const char *url, const char *link, const hls_media *m)
+{
+    uint64_t strict = 14695981039346656037ull, loose = strict, l = strict;
+    for (int i = 0; i < m->nsegs; i++) {
+        const hls_seg *g = &m->segs[i];
+        int64_t v[] = { g->seq, g->br_off, g->br_len, g->map };
+        hash_url(g->url, &strict, &loose);
+        strict = hash_add(strict, v, sizeof v);
+        loose = hash_add(loose, v, sizeof v);
+    }
+    for (int i = 0; i < m->nmaps; i++) {
+        int64_t v[] = { m->maps[i].off, m->maps[i].len };
+        hash_url(m->maps[i].url, &strict, &loose);
+        strict = hash_add(strict, v, sizeof v);
+        loose = hash_add(loose, v, sizeof v);
+    }
+    l = hash_add(l, link, strlen(link));
+    id->n = m->nsegs;
+    id->path = xstrndup(url, strcspn(url, "?#"));
+    snprintf(id->strict, sizeof id->strict, "%016llx", (unsigned long long)strict);
+    snprintf(id->loose, sizeof id->loose, "%016llx", (unsigned long long)loose);
+    snprintf(id->link, sizeof id->link, "%016llx", (unsigned long long)l);
+    id->text = xasprintf("hls2 %d %s %s %s", m->nsegs, id->loose, id->strict, id->link);
+}
+
+static void stream_id_free(stream_id *id) { free(id->path); free(id->text); }
+
+enum { ST_NONE, ST_SAME, ST_MAYBE, ST_NEWER, ST_OTHER };   /* NEWER: the same link, but other contents */
+
+/* `old` is what an earlier run noted down ("hls2 ...", or "hls:<address>#<n>" up to version 1.5.2).
+   *differs = what ST_MAYBE turns into when the data is not the same. */
+static int stream_id_compare(const stream_id *id, const char *old, int *differs)
+{
+    int n;
+    char loose[17], strict[17], link[17];
+    *differs = ST_OTHER;
+    if (!old || !*old) return ST_NONE;
+    if (sscanf(old, "hls2 %d %16s %16s %16s", &n, loose, strict, link) == 4) {
+        int same_link = strcmp(link, id->link) == 0;
+        if (same_link) *differs = ST_NEWER;
+        if (n == id->n && !strcmp(strict, id->strict)) return ST_SAME;
+        /* (the same link and other addresses: some servers put the token into the path) */
+        if (n == id->n && (same_link || !strcmp(loose, id->loose))) return ST_MAYBE;
+        return *differs;
+    }
+    char *was = xasprintf("hls:%s#%d", id->path, id->n);
+    int same = strcmp(was, old) == 0;
+    free(was);
+    return same ? ST_MAYBE : ST_OTHER;
 }
 
 /* ------------------------------------------------------------------ */
@@ -292,13 +387,16 @@ typedef struct {
     volatile LONG      failed;
     volatile LONG64    bytes;
     volatile char     *segdone;     /* per segment: on disk */
+    volatile LONG      alive;       /* connections */
     double             t0;          /* for the speed limit */
     char               err[256];
 } hls_ctx;
 
+/* i < 0: the map -1 - i */
 static char *seg_path(const char *dir, int i)
 {
-    return i < 0 ? xasprintf("%s" UL_SEP "init.seg", dir) : xasprintf("%s" UL_SEP "%06d.seg", dir, i);
+    return i == -1 ? xasprintf("%s" UL_SEP "init.seg", dir) : i < 0 ? xasprintf("%s" UL_SEP "init%d.seg", dir, -1 - i)
+                   : xasprintf("%s" UL_SEP "%06d.seg", dir, i);
 }
 
 static int get_key(hls_ctx *c, int k, uint8_t out[16], char *err, size_t errlen)
@@ -345,24 +443,24 @@ static int aes_decrypt(hls_ctx *c, char *data, size_t *len, const uint8_t key[16
     return 1;
 }
 
-/* Download (and decrypt) one segment to its cache file. */
-static int fetch_segment(hls_ctx *c, int i, char *err, size_t errlen)
+/* Download (and decrypt) one segment, or the map -1 - i. NULL = failed */
+static char *segment_data(hls_ctx *c, int i, size_t *outlen, volatile LONG64 *counter, char *err, size_t errlen)
 {
     int is_map = i < 0;
-    const char *url = is_map ? c->m->map_url : c->m->segs[i].url;
-    int64_t off = is_map ? c->m->map_off : c->m->segs[i].br_off;
-    int64_t len = is_map ? c->m->map_len : c->m->segs[i].br_len;
-    int key = is_map ? c->m->map_key : c->m->segs[i].key;
+    const hls_map *map = is_map ? &c->m->maps[-1 - i] : NULL;
+    const char *url = is_map ? map->url : c->m->segs[i].url;
+    int64_t off = is_map ? map->off : c->m->segs[i].br_off;
+    int64_t len = is_map ? map->len : c->m->segs[i].br_len;
+    int key = is_map ? map->key : c->m->segs[i].key;
     int64_t from = len >= 0 ? off : -1, to = len >= 0 ? off + len - 1 : -1;
 
     size_t n = 0;
-    char *data = http_get_body(c->s, url, c->hd, from, to, 0, &n, NULL, c->cfg->retries, err, errlen,
-                               &c->bytes);
-    if (!data) return 0;
+    char *data = http_get_body(c->s, url, c->hd, from, to, HTTP_MEDIA, &n, NULL, c->cfg->retries, err, errlen, counter);
+    if (!data) return NULL;
     speed_limit_take(http_task(c->s), (int64_t)n);   /* the window's limiter, shared by all (#2) */
     if (key >= 0) {
         uint8_t k[16], iv[16];
-        if (!get_key(c, key, k, err, errlen)) { free(data); return 0; }
+        if (!get_key(c, key, k, err, errlen)) { free(data); return NULL; }
         if (c->m->keys[key].has_iv) {
             memcpy(iv, c->m->keys[key].iv, 16);
         } else {
@@ -373,20 +471,84 @@ static int fetch_segment(hls_ctx *c, int i, char *err, size_t errlen)
         if (!aes_decrypt(c, data, &n, k, iv)) {
             snprintf(err, errlen, "AES-128 decryption failed (wrong key or damaged data)");
             free(data);
-            return 0;
+            return NULL;
         }
     }
+    *outlen = n;
+    return data;
+}
+
+/* ...to its cache file */
+static int fetch_segment(hls_ctx *c, int i, char *err, size_t errlen)
+{
+    size_t n = 0;
+    char *data = segment_data(c, i, &n, &c->bytes, err, errlen);
+    if (!data) return 0;
     char *path = seg_path(c->dir, i);
     char *tmp = xasprintf("%s.tmp", path);
     FILE *f = fopen_u8(tmp, "wb");
     int ok = f && fwrite(data, 1, n, f) == n;
     if (f && fclose(f) != 0) ok = 0;
     if (ok) ok = file_rename(tmp, path) == 0;
-    if (!ok) { snprintf(err, errlen, "cannot write %s", tmp); file_delete(tmp); }
+    if (!ok) {
+        int full = disk_full(tmp);
+        if (full) http_task(c->s)->disk_full = 1;
+        snprintf(err, errlen, full ? "the disk is full (writing %s)" : "cannot write %s", tmp);
+        file_delete(tmp);
+    }
     free(tmp);
     free(path);
     free(data);
     return ok;
+}
+
+/* Is segment i the same as what is in `file` at `off` (off < 0: the whole file)? 1 / 0 / -1 cannot tell, see err */
+static int segment_equals(hls_ctx *c, int i, const char *file, int64_t off, char *err, size_t errlen)
+{
+    size_t n = 0;
+    char *data = segment_data(c, i, &n, NULL, err, errlen);
+    if (!data) return -1;
+    char *old = xmalloc(n ? n : 1);
+    FILE *f = fopen_u8(file, "rb");
+    int same = f && (off >= 0 || file_size(file) == (int64_t)n) && _fseeki64(f, off >= 0 ? off : 0, SEEK_SET) == 0 &&
+               fread(old, 1, n, f) == n && memcmp(old, data, n) == 0;
+    if (f) fclose(f);
+    free(old);
+    free(data);
+    return same;
+}
+
+/* The segments in the cache are probably of this stream: compare the last one and one in the middle
+   (the first ones are often the same opening or advertisement in different videos). */
+static int cache_matches(hls_ctx *c, char *err, size_t errlen)
+{
+    int last = -1, n = 0, seen = 0, r = 1;
+    err[0] = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < c->m->nsegs; i++) {
+            if (task_aborted(http_task(c->s))) return -1;
+            char *p = seg_path(c->dir, i);
+            if (file_exists(p)) {
+                if (!pass) { last = i; n++; }
+                else if ((seen == n / 2 || i == last) && r == 1) r = segment_equals(c, i, p, -1, err, errlen);
+                seen += pass;
+            }
+            free(p);
+        }
+    }
+    return r;
+}
+
+/* ...and the joined file: its first segment (after the map) */
+static int joined_matches(hls_ctx *c, const char *file, char *err, size_t errlen)
+{
+    size_t n = 0;
+    if (c->m->segs[0].map >= 0) {
+        char *map = segment_data(c, -1 - c->m->segs[0].map, &n, NULL, err, errlen);
+        if (!map) return -1;
+        free(map);
+    }
+    return segment_equals(c, 0, file, (int64_t)n, err, errlen);
 }
 
 static int pick_variant(const hls_variant *v, int n, int max_height);
@@ -396,7 +558,12 @@ static unsigned __stdcall hls_worker(void *arg)
     hls_ctx *c = arg;
     ul_task *t = http_task(c->s);
     char err[256];
+    memory_room(MEMORY_RESERVE + (size_t)c->alive * (256 << 10));
     while (!task_aborted(t) && !c->failed) {
+        if (memory_short()) {            /* leave the rest to the others */
+            if (InterlockedDecrement(&c->alive) > 0) break;
+            InterlockedIncrement(&c->alive);
+        }
         LONG i = InterlockedIncrement(&c->next) - 1;
         if (i >= c->m->nsegs) break;
         if (c->segdone[i]) continue;   /* already on disk (resume) */
@@ -505,27 +672,37 @@ static void hls_ctx_free(hls_ctx *c)
     free(c);
 }
 
-/* Identity of a downloaded stream. It is kept with the finished file
-   (NTFS stream, file_meta_write) so a later run knows that file is this
-   stream, complete - e.g. the video part when only the audio was paused. */
-static char *stream_id(const char *url, int nsegs)
+static int aes_open(hls_ctx *c)
 {
-    size_t q = strcspn(url, "?#");
-    return xasprintf("hls:%.*s#%d", (int)q, url, nsegs);
+    if (c->aes || c->m->nkeys == 0) return 1;
+    return NT_SUCCESS(BCryptOpenAlgorithmProvider(&c->aes, BCRYPT_AES_ALGORITHM, NULL, 0)) &&
+           NT_SUCCESS(BCryptSetProperty(c->aes, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_CBC,
+                                        sizeof(BCRYPT_CHAIN_MODE_CBC), 0));
 }
 
-static int is_stream_file(const char *path, const char *id)
+/* The stream's identity is kept with the finished file (file_meta_write) so a later run knows that
+   file is this stream, complete - e.g. the video part when only the audio was paused.
+   Returns ST_SAME, ST_NEWER, ST_OTHER or ST_NONE (no such file, or not known). */
+static int stream_file(hls_ctx *c, const char *path, const stream_id *id)
 {
-    return file_exists(path) && file_meta_matches(path, id, NULL) == 1;
+    if (!file_exists(path)) return ST_NONE;
+    char err[256], *old = file_meta_get(path, "etag");
+    int differs, st = stream_id_compare(id, old, &differs);
+    free(old);
+    if (st == ST_MAYBE) st = aes_open(c) && joined_matches(c, path, err, sizeof err) == 1 ? ST_SAME : differs;
+    return st;
 }
 
 /* Download one media playlist. The segments are joined into "<base>.ts"
    (or .mp4 / .aac, by content). The result is then saved as `want` when
    given (a caller that needs exactly that name), else as "<base>.mp4"
    when `ff` is given and the content is MPEG-TS (remuxed by ffmpeg).
+   `link` is the address the user gave. With `shy` nothing of another stream is
+   touched: when there is unfinished data of one under this name, HLS_TAKEN.
    Returns 0 ok, 1 error, 2 paused; *out_path receives the file name. */
+#define HLS_TAKEN 3
 static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_headers *hd,
-                           const char *url, const char *text_in, const char *base,
+                           const char *url, const char *text_in, const char *base, const char *link, int shy,
                            const char *label, const char *want, const char *ff, char **out_path)
 {
     ul_task *t = http_task(s);
@@ -563,8 +740,8 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
     if (n == 0) { tlog(t, LOG_ERR, "the playlist has no segments"); media_free(m); free(m); return 1; }
     /* only a key that is really used matters (an unused SAMPLE-AES entry
        next to a clear stream must not block it) */
-    for (int i = 0; i <= m->nsegs; i++) {
-        int k = i < m->nsegs ? m->segs[i].key : (m->map_url ? m->map_key : -1);
+    for (int i = -m->nmaps; i < m->nsegs; i++) {
+        int k = i >= 0 ? m->segs[i].key : m->maps[-1 - i].key;
         if (k >= 0 && m->keys[k].method == KEY_UNSUPPORTED) {
             tlog(t, LOG_ERR, "this stream is DRM-protected (SAMPLE-AES / FairPlay / Widevine) and cannot be downloaded");
             media_free(m);
@@ -578,13 +755,14 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
     const char *fp = m->segs[0].url;
     size_t q = strcspn(fp, "?#");
     char *first = xstrndup(fp, q);
-    if (m->map_url || str_iends(first, ".m4s") || str_iends(first, ".mp4")) ext = ".mp4";
+    if (m->nmaps || str_iends(first, ".m4s") || str_iends(first, ".mp4")) ext = ".mp4";
     else if (str_iends(first, ".aac")) ext = ".aac";
     free(first);
 
     char *wb = work_base(base), *out = xasprintf("%s%s", wb, ext);          /* the joined segments */
     char *dest = want ? xstrdup(want) : xasprintf("%s%s", base, ff && !strcmp(ext, ".ts") ? ".mp4" : ext);
-    char *id = stream_id(url, m->nsegs);
+    stream_id id;
+    stream_id_make(&id, url, link, m);
     hls_ctx *c = xcalloc(1, sizeof *c);
     c->s = s; c->cfg = cfg; c->hd = hd; c->m = m;
     c->dir = xasprintf("%s.ulhls", wb);
@@ -598,7 +776,8 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
     /* finished by an earlier run? (then only what is left is done) */
     int joined = 0;
     if (!dir_exists(c->dir)) {
-        if (is_stream_file(dest, id)) {
+        int st = stream_file(c, dest, &id);
+        if (st == ST_SAME) {
             tlog(t, LOG_DIM, "  %salready downloaded", label ? label : "");
             t->done = t->total = file_size(dest);
             *out_path = dest;
@@ -606,7 +785,10 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
             rc = 0;
             goto done;
         }
-        joined = _stricmp(dest, out) != 0 && is_stream_file(out, id);   /* paused while converting */
+        if (_stricmp(dest, out) != 0) st = stream_file(c, out, &id);
+        joined = st == ST_SAME;                                         /* paused while converting */
+        if (task_aborted(t)) { rc = 2; goto done; }
+        if (st == ST_OTHER && shy && in_work_dir(out)) { rc = HLS_TAKEN; goto done; }
     }
 
     if (!joined) {
@@ -629,47 +811,48 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
                 tlog(t, LOG_ERR, "cannot use the folder %s: %s", c->dir, win_errstr(e, err, sizeof err));
             goto done;
         }
-        if (m->nkeys > 0) {
-            if (!NT_SUCCESS(BCryptOpenAlgorithmProvider(&c->aes, BCRYPT_AES_ALGORITHM, NULL, 0)) ||
-                !NT_SUCCESS(BCryptSetProperty(c->aes, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_CBC,
-                                              sizeof(BCRYPT_CHAIN_MODE_CBC), 0))) {
-                tlog(t, LOG_ERR, "AES is not available on this system");
-                goto done;
-            }
+        if (!aes_open(c)) {
+            tlog(t, LOG_ERR, "AES is not available on this system");
+            goto done;
         }
 
-        /* The cache must belong to this exact stream (same playlist, same
-           number of segments); otherwise segments of different qualities
-           would be joined together. Segments without that record are of
-           unknown origin and are not used either. */
+        /* The cache must belong to this exact stream; otherwise segments of
+           different videos or qualities would be joined together. Segments
+           without that record are of unknown origin and are not used either.
+           stream.txt: the playlist's address, the number of segments (all there
+           was up to version 1.5.2) and the identity. */
         {
-            size_t uq = strcspn(url, "?#");
-            char *sid = xasprintf("%.*s\n%d\n", (int)uq, url, m->nsegs);
-            char *mf = path_join(c->dir, "stream.txt");
-            size_t ol = 0;
-            char *old = read_file(mf, &ol);
-            if (!old || strcmp(old, sid) != 0) {
-                if (old) tlog(t, LOG_WARN, "the saved segments belong to a different stream - starting this one fresh");
-                const char *nl = old ? strchr(old, '\n') : NULL;
-                long old_n = nl ? strtol(nl + 1, NULL, 10) : 0;
-                if (old_n < 0 || old_n > 10000000) old_n = 0;
-                long n_del = old_n > m->nsegs ? old_n : m->nsegs;
-                for (long i = -1; i < n_del; i++) {
-                    char *p = seg_path(c->dir, (int)i);
-                    file_delete(p);
-                    free(p);
+            char *mf = path_join(c->dir, "stream.txt"), *old = read_file(mf, NULL), *save = NULL;
+            char *l1 = old ? strtok_r(old, "\r\n", &save) : NULL, *l2 = l1 ? strtok_r(NULL, "\r\n", &save) : NULL;
+            char *l3 = l2 ? strtok_r(NULL, "\r\n", &save) : NULL;
+            char *was = l3 ? xstrdup(l3) : l2 ? xasprintf("hls:%s#%s", l1, l2) : NULL;
+            int differs, st = stream_id_compare(&id, was, &differs), rc2 = 1;
+            if (st == ST_MAYBE) {
+                int eq = cache_matches(c, err, sizeof err);
+                if (eq < 0) {
+                    if (!task_aborted(t)) tlog(t, LOG_ERR, "cannot continue this stream: %s. What was downloaded is kept.", err);
+                    rc2 = task_aborted(t) ? 2 : 1;
                 }
-                FILE *f = fopen_u8(mf, "wb");
-                if (f) { fputs(sid, f); fclose(f); }
+                st = eq < 0 ? -1 : eq ? ST_SAME : differs;
             }
+            free(was);
             free(old);
+            if (st == ST_OTHER && shy) { st = -1; rc2 = HLS_TAKEN; }
+            if (st < 0) { free(mf); rc = rc2; goto done; }
+            if (st != ST_SAME) {
+                if (st != ST_NONE)
+                    tlog(t, LOG_WARN, m->endlist ? "the saved segments belong to a different stream - starting this one fresh"
+                                                 : "the live stream has moved on since then - starting with what it offers now");
+                dir_clear(c->dir, ".lock");
+            }
+            FILE *f = fopen_u8(mf, "wb");
+            if (f) { fprintf(f, "%s\n%d\n%s\n", id.path, id.n, id.text); fclose(f); }
             free(mf);
-            free(sid);
         }
 
         int resumed = 0;
         int64_t resumed_bytes = 0;
-        for (int i = 0; i < m->nsegs; i++) {
+        for (int i = 0; i < m->nsegs && !task_aborted(t); i++) {     /* (100,000 segments take a while) */
             char *p = seg_path(c->dir, i);
             int64_t sz = file_size(p);
             if (sz >= 0) { c->segdone[i] = 1; c->done++; resumed_bytes += sz; resumed++; }
@@ -684,11 +867,11 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
              m->nsegs, mins, secs, conns, m->nkeys ? "  |  AES-128" : "");
         if (resumed) tlog(t, LOG_DIM, "  resuming: %d segments already downloaded", resumed);
 
-        if (m->map_url) {
-            char *mp = seg_path(c->dir, -1);
+        for (int i = -m->nmaps; i < 0; i++) {
+            char *mp = seg_path(c->dir, i);
             int have = file_exists(mp);
             free(mp);
-            if (!have && !fetch_segment(c, -1, err, sizeof err)) {
+            if (!have && !fetch_segment(c, i, err, sizeof err)) {
                 tlog(t, LOG_ERR, "init segment: %s", err);
                 rc = task_aborted(t) ? 2 : 1;
                 goto done;
@@ -698,9 +881,11 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
         HANDLE th[UL_MAX_CONN];
         int nth = 0;
         c->t0 = t0;
+        c->alive = conns;
         for (int i = 0; i < conns; i++) {
             th[nth] = (HANDLE)_beginthreadex(NULL, 0, hls_worker, c, 0, NULL);
             if (th[nth]) nth++;
+            else InterlockedDecrement(&c->alive);
         }
         double last_t = t0, speed = 0;
         int64_t last_b = 0;
@@ -739,6 +924,14 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
             t->eta = (speed > 1 && est > got) ? (LONG64)((double)(est - got) / speed) : -1;
             t->conns = nth;
             task_progress(t);
+            if (nth > 1) memory_room(MEMORY_RESERVE);      /* if not, connections end */
+            if (!all_done && !c->failed && disk_low(c->dir, -1)) {
+                EnterCriticalSection(&c->lock);
+                snprintf(c->err, sizeof c->err, "the disk is full");
+                LeaveCriticalSection(&c->lock);
+                t->disk_full = 1;
+                InterlockedExchange(&c->failed, 1);
+            }
             if ((task_aborted(t) || c->failed) && !all_done) {
                 /* close connections the workers may be blocked on, then wait
                    until every one has exited: they use c, the session and cfg */
@@ -762,7 +955,7 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
             goto done;
         }
 
-        /* join: init + segments -> out */
+        /* join: maps + segments -> out */
         task_set_stage(t, "%s", "joining");
         task_progress(t);
         /* Every failure says what it was: "disk full?" for everything sent
@@ -772,12 +965,14 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
         FILE *fo = fopen_u8(tmp, "wb");
         if (!fo) snprintf(why, sizeof why, "cannot create %s: %s", tmp, strerror(errno));
         char *cbuf = xmalloc(1 << 20);
-        for (int i = m->map_url ? -1 : 0; !why[0] && i < m->nsegs; i++) {
-            char *p = seg_path(c->dir, i);
+        for (int i = 0, map = -1; !why[0] && i < m->nsegs;) {
+            int new_map = m->segs[i].map != map && m->segs[i].map >= 0;       /* comes before the segment */
+            map = m->segs[i].map;
+            char *p = seg_path(c->dir, new_map ? -1 - map : i);
             FILE *fi = fopen_u8(p, "rb");
             if (!fi) {
                 /* gone from the cache: the next start fetches it again */
-                if (i < 0) snprintf(why, sizeof why, "the init segment is missing from %s", c->dir);
+                if (new_map) snprintf(why, sizeof why, "the init segment is missing from %s", c->dir);
                 else snprintf(why, sizeof why, "segment %d of %d is missing from %s", i + 1, m->nsegs, c->dir);
                 c->failed = 1;
                 free(p);
@@ -791,18 +986,21 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
             if (!why[0] && ferror(fi)) snprintf(why, sizeof why, "cannot read %s", p);
             fclose(fi);
             free(p);
+            if (!new_map) i++;
         }
         free(cbuf);
         if (fo && fclose(fo) != 0 && !why[0])
             snprintf(why, sizeof why, errno == ENOSPC ? "the disk is full (writing %s)" : "cannot write %s: %s",
                      tmp, strerror(errno));
         task_set_stage(t, "%s", "");
-        if (!why[0] && file_rename(tmp, out) != 0) {
+        int plain = _stricmp(dest, out) == 0;        /* `out` is the finished file itself */
+        if (!why[0] && file_place(tmp, &out, cfg->overwrite || in_work_dir(out)) != 0) {
             char e[200];
             snprintf(why, sizeof why, "cannot save %s: %s (is it open in another program?)", out,
                      win_errstr(GetLastError(), e, sizeof e));
         }
         if (why[0]) {
+            if (disk_full(tmp)) t->disk_full = 1;
             tlog(t, LOG_ERR, "%s", why);
             if (c->failed) tlog(t, LOG_INFO, "  Start it again: the missing part is downloaded again.");
             file_delete(tmp);
@@ -810,34 +1008,29 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
             goto done;
         }
         free(tmp);
-        file_meta_write(out, id, NULL);
+        if (plain) { free(dest); dest = xstrdup(out); }
+        file_meta_write(out, id.text, NULL);
         /* the cache is finished with: every file in it, then the folder
            (a leftover stream.txt kept the folder - and the next download
            of the same name took it for a paused one and overwrote) */
-        for (int i = m->map_url ? -1 : 0; i < m->nsegs; i++) {
-            char *p = seg_path(c->dir, i);
-            file_delete(p);
-            free(p);
-        }
-        char *mf = path_join(c->dir, "stream.txt");
-        file_delete(mf);
-        free(mf);
+        dir_clear(c->dir, ".lock");
         CloseHandle(c->dirlock);                       /* deletes .lock: the folder is empty now */
         c->dirlock = NULL;
         dir_remove(c->dir);
     }
 
     /* the joined file -> the name the caller wants */
+    int replace = cfg->overwrite || in_work_dir(dest);
     if (_stricmp(dest, out) != 0) {
         if (ff && str_iends(out, ".ts") && str_iends(dest, ".mp4")) {
             tlog(t, LOG_DIM, "  converting to .mp4 with ffmpeg...");
             task_set_stage(t, "%s", "converting");
             task_progress(t);
-            int fr = ffmpeg_remux(ff, out, dest, t);
+            int fr = ffmpeg_remux(ff, out, &dest, replace, t);
             task_set_stage(t, "%s", "");
             if (fr == 0) {
                 file_delete(out);
-                file_meta_write(dest, id, NULL);
+                file_meta_write(dest, id.text, NULL);
             } else if (task_aborted(t)) {
                 tlog(t, LOG_WARN, "paused - start it again to finish the conversion.");
                 rc = 2;
@@ -845,10 +1038,10 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
             } else {
                 free(dest);
                 dest = xasprintf("%s%s", base, ext);
-                if (strcmp(dest, out) != 0 && file_rename(out, dest) != 0) { free(dest); dest = xstrdup(out); }
+                if (strcmp(dest, out) != 0 && file_place(out, &dest, replace) != 0) { free(dest); dest = xstrdup(out); }
                 tlog(t, LOG_WARN, "ffmpeg conversion failed; kept %s", dest);
             }
-        } else if (file_rename(out, dest) != 0) {
+        } else if (file_place(out, &dest, replace) != 0) {
             tlog(t, LOG_ERR, "could not rename %s to %s: %s", out, dest, win_errstr(GetLastError(), err, sizeof err));
             goto done;
         }
@@ -865,7 +1058,7 @@ static int hls_fetch_media(http_session *s, const ul_config *cfg, const ul_heade
 done:
     free(dest);
     free(out);
-    free(id);
+    stream_id_free(&id);
     hls_ctx_free(c);
     return rc;
 }
@@ -990,11 +1183,31 @@ static char *track_base(const char *base, const char *track, int merge)
 static void track_keep(char **file)
 {
     char *o = work_outside(*file);
-    if (strcmp(o, *file) != 0 && file_rename(*file, o) == 0) { free(*file); *file = o; }
+    if (strcmp(o, *file) != 0 && file_place(*file, &o, 0) == 0) { free(*file); *file = o; }
     else free(o);
 }
 
-int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_headers *hd, const char *hint)
+/* The name the window's list has for a paused stream -> its base name, when there is unfinished data of it */
+static char *resume_base(const ul_config *cfg)
+{
+    if (!cfg->resume_path) return NULL;
+    char *o = work_outside(cfg->resume_path), *b = path_strip_ext(o);
+    if (!hls_cache_exists(b)) {                     /* "clip.video.ts": stopped while the picture came */
+        char *dir = path_dirname(o), *stem = work_stem(path_basename(o));
+        free(b);
+        b = path_join(dir, stem);
+        free(dir);
+        free(stem);
+    }
+    free(o);
+    if (hls_cache_exists(b) && !hls_cache_busy(b)) return b;
+    free(b);
+    return NULL;
+}
+
+/* One try with the names from number *from on; HLS_TAKEN: there is unfinished data of another stream
+   called so, *from is the number to go on with. */
+static int hls_try(http_session *s, const ul_config *cfg, const char *url, const ul_headers *hd, const char *hint, int *from)
 {
     ul_task *t = http_task(s);
     char err[256];
@@ -1010,17 +1223,22 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
 
     char *base;
     HANDLE name;                  /* (without it, e.g. no permission, the download itself says what is wrong) */
+    int shy = !hint && !cfg->overwrite;
     if (hint) {
         base = path_strip_ext(hint);
         name = name_lock(base);
+    } else if (*from == 0 && (base = resume_base(cfg)) != NULL) {
+        name = name_lock(base);
+        shy = 0;                         /* its own */
     } else {
         base = default_base(cfg, url);
         /* A free name: never one another download is saving into right now
            (the name or its segment folder is locked), and never an earlier finished
            file - "name (N)" instead. A paused "name (N)" has no file yet
            and an unlocked folder, so it is picked up again and resumes. */
-        char *b = xstrdup(base);
-        for (int i = 1; i < 100000; i++) {
+        char *b = *from ? xasprintf("%s (%d)", base, *from) : xstrdup(base);
+        for (int i = *from + 1; i < 100000; i++) {
+            *from = i;
             name = name_lock(b);
             int busy = (name == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) || hls_cache_busy(b);
             int used = !cfg->overwrite && !hls_cache_exists(b) && hls_name_used(b);
@@ -1077,17 +1295,18 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
         char *target = hint ? xstrdup(hint) : xasprintf("%s.mp4", base);
         char *vb = track_base(base, ".video", ffmpeg != NULL), *ab = track_base(base, ".audio", ffmpeg != NULL);
         char *vout = NULL, *aout = NULL;
-        rc = hls_fetch_media(s, cfg, hd, media_url, NULL, vb, "video: ", NULL, NULL, &vout);
-        if (rc == 0) rc = hls_fetch_media(s, cfg, hd, audio_url, NULL, ab, "audio: ", NULL, NULL, &aout);
+        rc = hls_fetch_media(s, cfg, hd, media_url, NULL, vb, url, shy, "video: ", NULL, NULL, &vout);
+        if (rc == 0) rc = hls_fetch_media(s, cfg, hd, audio_url, NULL, ab, url, 0, "audio: ", NULL, NULL, &aout);
         if (rc == 0) {
             if (ffmpeg) {
                 tlog(t, LOG_DIM, "  merging audio + video with ffmpeg...");
                 task_set_file(t, path_basename(target), target);
                 task_set_stage(t, "%s", "merging");
                 task_progress(t);
-                if (ffmpeg_merge(ffmpeg, vout, aout, target, t) == 0) {
+                if (ffmpeg_merge(ffmpeg, vout, aout, &target, cfg->overwrite, t) == 0) {
                     file_delete(vout);
                     file_delete(aout);
+                    task_set_file(t, path_basename(target), target);
                     t->done = t->total = file_size(target);
                     tlog(t, LOG_DIM, "  Saved to %s", target);
                     rc = task_scan(t, cfg, target, url);
@@ -1113,7 +1332,7 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
         free(vb); free(ab); free(vout); free(aout); free(target);
     } else {
         char *out = NULL;
-        rc = hls_fetch_media(s, cfg, hd, media_url, media_text, base, "", hint, ffmpeg, &out);
+        rc = hls_fetch_media(s, cfg, hd, media_url, media_text, base, url, shy, "", hint, ffmpeg, &out);
         if (rc == 0) tlog(t, LOG_DIM, "  Saved to %s", out);
         free(out);
     }
@@ -1124,4 +1343,12 @@ int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_hea
     name_unlock(name, base);
     free(base);
     return rc;
+}
+
+int hls_run(http_session *s, const ul_config *cfg, const char *url, const ul_headers *hd, const char *hint)
+{
+    int from = 0, rc;
+    while ((rc = hls_try(s, cfg, url, hd, hint, &from)) == HLS_TAKEN && from < 1000)
+        tlog(http_task(s), LOG_DIM, "  another stream is paused under this name: this one gets another name");
+    return rc == HLS_TAKEN ? 1 : rc;
 }

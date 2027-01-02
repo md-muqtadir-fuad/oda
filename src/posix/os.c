@@ -120,36 +120,36 @@ int file_scan(const char *path, const char *url, char *err, size_t errlen)
     return 0;                                   /* no common interface to an antivirus here */
 }
 
-/* Which version of the server's file a finished download is: an extended attribute, its
-   contents and dates stay untouched. (Not every file system has them.) */
-#define META_NAME "user.oda.meta"
-
-void file_meta_write(const char *p, const char *etag, const char *lastmod)
+/* A note is an extended attribute "user.<what>", the file's contents and dates stay
+   untouched. (Not every file system has them.) */
+void file_note_write(const char *p, const char *what, const char *text)
 {
-    if ((!etag || !*etag) && (!lastmod || !*lastmod)) return;
-    char *txt = xasprintf("etag=%s\nlastmod=%s\n", etag && !strpbrk(etag, "\r\n") ? etag : "",
-                          lastmod && !strpbrk(lastmod, "\r\n") ? lastmod : "");
-    setxattr(p, META_NAME, txt, strlen(txt), 0);
-    free(txt);
+    char *name = xasprintf("user.%s", what);
+    setxattr(p, name, text, strlen(text), 0);
+    free(name);
 }
 
-int file_meta_matches(const char *p, const char *etag, const char *lastmod)
+char *file_note_read(const char *p, const char *what)
 {
-    char buf[2048];
-    ssize_t n = getxattr(p, META_NAME, buf, sizeof buf - 1);
-    if (n < 0) return -1;
-    buf[n] = 0;
-    char *e = strstr(buf, "etag="), *l = strstr(buf, "lastmod=");
-    if (e) e += 5;
-    if (l) l += 8;
-    size_t en = e ? strcspn(e, "\n") : 0, ln = l ? strcspn(l, "\n") : 0;
-    if (etag && *etag && en) return strlen(etag) == en && memcmp(etag, e, en) == 0;
-    if (lastmod && *lastmod && ln) return strlen(lastmod) == ln && memcmp(lastmod, l, ln) == 0;
-    return -1;
+    char buf[2048], *name = xasprintf("user.%s", what);
+    ssize_t n = getxattr(p, name, buf, sizeof buf - 1);
+    free(name);
+    return n < 0 ? NULL : xstrndup(buf, (size_t)n);
 }
 
 int file_delete(const char *p) { return ok_or_error(unlink(p) == 0); }
 int file_rename(const char *from, const char *to) { return ok_or_error(rename(from, to) == 0); }
+
+/* rename() would replace the file: a second name first, which fails when there is one */
+int file_rename_new(const char *from, const char *to)
+{
+    struct stat st;
+    if (link(from, to) == 0) return file_delete(from);
+    int e = errno;
+    if (e == EEXIST || lstat(to, &st) == 0) { SetLastError(EEXIST); return 1; }
+    if (e == ENOENT || e == ENAMETOOLONG) { SetLastError((DWORD)e); return -1; }
+    return file_rename(from, to);              /* a drive without hard links, a folder */
+}
 int dir_remove(const char *p) { return ok_or_error(rmdir(p) == 0); }
 
 int dir_create(const char *p)
@@ -181,6 +181,15 @@ FILE *fopen_u8(const char *p, const char *mode)
     FILE *f = fopen(p, m);
     ok_or_error(f != NULL);
     return f;
+}
+
+char *disk_of(const char *path)
+{
+    char *dir = path_dirname(path);
+    struct stat st;
+    int ok = stat(dir, &st) == 0;
+    free(dir);
+    return ok ? xasprintf("%llx", (unsigned long long)st.st_dev) : xstrdup("");
 }
 
 int64_t disk_free(const char *path)

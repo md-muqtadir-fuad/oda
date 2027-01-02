@@ -336,17 +336,278 @@ def resume_after_hard_kill():
 def changed_file_restarts():
     d = outdir("changed")
     src = make("changing.bin", 8 * 1024 * 1024, seed=1)
-    p = subprocess.Popen([EXE, "-c", "4", "-d", d, BASE + "/r/changing.bin?kbps=300"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
+    url = BASE + "/r/changing.bin?kbps=300"
+    p = subprocess.Popen([EXE, "-c", "4", "-d", d, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
     time.sleep(4)
     p.kill()
     p.wait()
     time.sleep(1.1)                      # new mtime -> new ETag
     with open(src, "r+b") as f:          # same size, different bytes
         f.write(os.urandom(1 << 20))
-    rc, out, _ = run(["-c", "4", "-d", d, BASE + "/r/changing.bin"])
+    rc, out, _ = run(["-c", "4", "-d", d, url])
     check(rc == 0, "exit %d\n%s" % (rc, out))
     same(os.path.join(d, "changing.bin"), src)
+
+
+# ---------------------------------------------------------------- nothing that is there gets lost
+def begin(d, secs, *argv):
+    """a download that is killed `secs` after it has begun"""
+    log = os.path.join(WORK, "begin.txt")
+    with open(log, "wb") as f:
+        p = subprocess.Popen([EXE, "-d", d] + list(argv), stdout=f, stderr=subprocess.STDOUT, env=ENV)
+    for _ in range(300):
+        with open(log, "rb") as f:
+            if b" connection" in f.read():
+                break
+        time.sleep(0.1)
+    time.sleep(secs)
+    p.kill()
+    p.wait()
+
+
+def files(d):
+    return sorted(f for f in os.listdir(d) if os.path.isfile(os.path.join(d, f)))
+
+
+def stream(name, n, tail="", maps=()):
+    """FIX/NAME.m3u8 with n segments of its own; returns what the joined file must be"""
+    lines, plain, last = ["#EXTM3U", "#EXT-X-TARGETDURATION:4"], b"", None
+    for i in range(n):
+        if i < len(maps) and maps[i]:
+            data = ("map %s " % maps[i]).encode() * 20
+            with open(os.path.join(FIX, name + maps[i]), "wb") as f:
+                f.write(data)
+            if maps[i] != last:
+                plain += data
+            last = maps[i]
+            lines.append('#EXT-X-MAP:URI="%s%s"' % (name, maps[i]))
+        data = os.urandom(40000 + i)
+        plain += data
+        with open(os.path.join(FIX, "%s%d.ts" % (name, i)), "wb") as f:
+            f.write(data)
+        lines += ["#EXTINF:4.0,", "%s%d.ts%s" % (name, i, tail)]
+    with open(os.path.join(FIX, name + ".m3u8"), "w") as f:
+        f.write("\n".join(lines + ["#EXT-X-ENDLIST"]) + "\n")
+    return plain
+
+
+@test
+def a_file_that_appears_meanwhile_stays():
+    """The user saves a file under the same name while a download is paused, or still running."""
+    d = outdir("appears")
+    url = BASE + "/r/three.bin?kbps=150"
+    mine = os.path.join(d, "three.bin")
+    begin(d, 2, "-c", "2", url)
+    with open(mine, "wb") as f:
+        f.write(b"my own work")
+    rc, out, _ = run(["-c", "2", "-d", d, url])
+    check(rc == 0 and "resuming" in out, "exit %d\n%s" % (rc, out))
+    check(open(mine, "rb").read() == b"my own work", "the user's file was replaced")
+    same(os.path.join(d, "three (1).bin"), F3)
+    plain = stream("appear", 6, "?kbps=50")
+    p = subprocess.Popen([EXE, "-c", "1", "-d", d, BASE + "/r/appear.m3u8"], stdout=subprocess.DEVNULL, env=ENV)
+    time.sleep(2)
+    with open(os.path.join(d, "appear.ts"), "wb") as f:
+        f.write(b"my own film")
+    check(p.wait(60) == 0, "the stream failed")
+    check(open(os.path.join(d, "appear.ts"), "rb").read() == b"my own film", "the user's film was replaced")
+    check(open(os.path.join(d, "appear (1).ts"), "rb").read() == plain, "the stream is not right: %s" % files(d))
+    # --overwrite means it
+    rc, out, _ = run(["--overwrite", "-d", d, BASE + "/r/three.bin"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    same(mine, F3)
+
+
+@test
+def two_downloads_with_one_name():
+    """Another link whose file has the same name leaves a paused download alone; both can go on."""
+    d = outdir("onename")
+    a, b = make("name-a.bin", 3000000, seed=71), make("name-b.bin", 3000000, seed=72)
+    for f in (a, b):
+        os.utime(f, (1700000000, 1700000000))        # same size, same time: the server gives both the same ETag
+    ua, ub = (BASE + "/cd/%s?name=setup.zip&kbps=100" % os.path.basename(x) for x in (a, b))
+    begin(d, 3, "-c", "2", ua.replace("/cd/", "/cdslow/"))
+    begin(d, 3, "-c", "2", ub.replace("/cd/", "/cdslow/"))
+    w = os.path.join(d, oskit.WORK_DIR)
+    check({"setup.zip.ulpart", "setup (1).zip.ulpart"} <= set(os.listdir(w)), "unfinished: %s" % os.listdir(w))
+    for u in (ub, ua):
+        rc, out, _ = run(["-c", "2", "-d", d, u.replace("/cd/", "/cdslow/")])
+        check(rc == 0 and "resuming" in out, "exit %d\n%s" % (rc, out))
+    same(os.path.join(d, "setup.zip"), a)
+    same(os.path.join(d, "setup (1).zip"), b)
+    check(files(d) == ["setup (1).zip", "setup.zip"], files(d))
+
+
+@test
+def a_new_link_goes_on_with_the_old_part():
+    """A link with a new token, or to another server, leads to the same file: what is there is used."""
+    for i, link in enumerate((BASE + "/r/three.bin?token=new", BASE.replace("127.0.0.1", "localhost") + "/r/three.bin?token=new")):
+        d = outdir("token%d" % i)
+        begin(d, 3, "-c", "2", BASE + "/r/three.bin?kbps=200&token=old")
+        rc, out, _ = run(["-c", "2", "-d", d, link])
+        check(rc == 0 and "resuming" in out, "exit %d\n%s" % (rc, out))
+        check(files(d) == ["three.bin"], files(d))
+        same(os.path.join(d, "three.bin"), F3)
+
+
+@test
+def little_memory_means_fewer_connections():
+    """32 connections do not fit: the download uses fewer of them, and is right."""
+    if not oskit.WIN:
+        return "skipped: Windows only"
+    for mb in (16, 8):
+        d = outdir("memory%d" % mb)
+        rc, out = oskit.run_with_memory([EXE, "-c", "32", "-d", d, BASE + "/r/big30.bin?kbps=12000"], mb, 100, env=ENV)
+        check(rc == 0, "%d MB: exit %d\n%s" % (mb, rc, out[-600:]))
+        same(os.path.join(d, "big30.bin"), F30)
+
+
+@test
+def nothing_is_left_of_what_cannot_go_on():
+    """The server cannot continue a file: a part of it is of no use and only fills the disk."""
+    d = outdir("noresume")
+    rc, out, _ = run(["-R", "0", "-t", "5", "-d", d, BASE + "/lie/three.bin"])
+    check(rc == 1 and not files(d), "exit %d, %s\n%s" % (rc, files(d), out))
+    check(not os.path.exists(os.path.join(d, oskit.WORK_DIR)), os.listdir(d))
+
+
+@test
+def one_link_started_three_times_at_once():
+    for _ in range(3):
+        d = outdir("thrice%d" % _)
+        ps = [subprocess.Popen([EXE, "-d", d, BASE + "/r/three.bin?kbps=1500"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, env=ENV) for _ in range(3)]
+        outs = [p.communicate(timeout=60)[0].decode("utf-8", "replace") for p in ps]
+        check(not any(p.returncode for p in ps), "one failed:\n" + "\n".join(outs))
+        for f in files(d):
+            same(os.path.join(d, f), F3)
+        check(files(d) and not os.path.exists(os.path.join(d, oskit.WORK_DIR)), os.listdir(d))
+
+
+@test
+def expired_link_keeps_what_is_there():
+    """A paused download whose link has expired: the server answers 200 with a sign-in page."""
+    d = outdir("expired")
+    flag = os.path.join(FIX, "_expired")
+    url = BASE + "/expiring/three.bin?kbps=200"
+    begin(d, 2, "--direct", "-c", "2", url)
+    part = oskit.work(os.path.join(d, "three.bin")) + ".ulpart"
+    before = sha(part)
+    open(flag, "w").close()
+    try:
+        rc, out, _ = run(["--direct", "-c", "2", "-d", d, url])
+        check(rc == 1 and "expired" in out, "exit %d\n%s" % (rc, out))
+        check(files(d) == [] and sha(part) == before, "the part is gone or changed: %s" % os.listdir(d))
+    finally:
+        os.remove(flag)
+    rc, out, _ = run(["--direct", "-c", "2", "-d", d, url])
+    check(rc == 0 and "resuming" in out, "exit %d\n%s" % (rc, out))
+    same(os.path.join(d, "three.bin"), F3)
+
+
+@test
+def second_answers_are_checked():
+    """A connection breaks; the next answer is a web page, or the file has become longer."""
+    d = outdir("second")
+    rc, out, _ = run(["-c", "4", "-d", d, BASE + "/pageonce/three.bin"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    same(os.path.join(d, "three.bin"), F3)
+    os.remove(os.path.join(d, "three.bin"))
+    rc, out, _ = run(["-d", d, BASE + "/longer/three.bin"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    same(os.path.join(d, "three.bin"), F3)
+    # one piece of a stream is a page, with every try
+    stream("paged", 3)
+    with open(os.path.join(FIX, "paged.m3u8")) as f:
+        text = f.read().replace("paged1.ts", "/page")
+    with open(os.path.join(FIX, "paged.m3u8"), "w") as f:
+        f.write(text)
+    rc, out, _ = run(["-R", "1", "-d", d, BASE + "/r/paged.m3u8"])
+    check(rc == 1 and "segment 2" in out and "paged.ts" not in files(d), "exit %d\n%s" % (rc, out))
+
+
+@test
+def hls_paused_stream_is_not_mixed_with_another():
+    """player.m3u8?id=1 is paused, then ?id=2 is downloaded: two files, both right."""
+    d = outdir("mix")
+    plain = [stream("mixa", 6, "?kbps=40"), stream("mixb", 6, "?kbps=40")]
+
+    def serve(k):
+        shutil.copy(os.path.join(FIX, "mix%s.m3u8" % "ab"[k]), os.path.join(FIX, "player.m3u8"))
+        return BASE + "/r/player.m3u8?id=%d" % k
+    begin(d, 3, "-c", "1", serve(0))
+    rc, out, _ = run(["-c", "3", "-d", d, serve(1)])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    check(open(os.path.join(d, "player (1).ts"), "rb").read() == plain[1], "the second is not right")
+    rc, out, _ = run(["-c", "3", "-d", d, serve(0)])
+    check(rc == 0 and "resuming" in out, "exit %d\n%s" % (rc, out))
+    check(open(os.path.join(d, "player.ts"), "rb").read() == plain[0], "the first is not right")
+    check(files(d) == ["player (1).ts", "player.ts"], files(d))
+
+
+@test
+def hls_several_init_segments():
+    """A stream with an advertisement in front: each part follows its own #EXT-X-MAP."""
+    d = outdir("maps")
+    plain = stream("maps", 5, maps=["ad.mp4", "ad.mp4", "film.mp4", "", "film.mp4"])
+    rc, out, _ = run(["-d", d, BASE + "/r/maps.m3u8"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    check(open(os.path.join(d, "maps.mp4"), "rb").read() == plain, "not joined right: %s" % files(d))
+
+
+@test
+def compressed_without_being_asked():
+    d = outdir("gz")
+    src = os.path.join(FIX, "table.csv")
+    with open(src, "w") as f:
+        f.write("a;b;c\n" * 50000)
+    shutil.copy(src, os.path.join(FIX, "table.csv.gz"))
+    rc, out, _ = run(["-d", d, BASE + "/gz/table.csv"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    same(os.path.join(d, "table.csv"), src)
+    rc, out, _ = run(["-d", d, BASE + "/gz/table.csv.gz"])      # a .gz file stays one
+    check(rc == 0 and open(os.path.join(d, "table.csv.gz"), "rb").read(2) == b"\x1f\x8b", "exit %d\n%s" % (rc, out))
+
+
+@test
+def cookies_a_site_sets():
+    d = outdir("cookies2")
+    clear_log()
+    rc, out, _ = run(["-d", d, BASE + "/cookies/three.bin"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    got = [r["cookie"] for r in requests_log() if r["path"].startswith("/r/")]
+    check(got and all(c == "first=1; third=3" for c in got), "cookies sent: %s" % [str(c)[:60] for c in got])
+    # Domain=com must not reach another shop (the test server plays both, as a proxy)
+    clear_log()
+    rc, out, _ = run(["-d", d, "-o", "shop.bin", "-x", "127.0.0.1:%d" % PORT, "http://a.first-site.com/widecookie/three.bin"])
+    check(rc == 0, "exit %d\n%s" % (rc, out))
+    check([r["cookie"] for r in requests_log() if "another-shop" in r["host"]] and
+          not any(r["cookie"] for r in requests_log()), "sent: %s" % [(r["host"], r["cookie"]) for r in requests_log()])
+
+
+@test
+def names_that_read_backwards():
+    """U+202E turns "photo<U+202E>gpj.exe" into "photoexe.jpg" on the screen."""
+    d = outdir("backwards")
+    rc, out, _ = run(["-d", d, BASE + "/cdstar/three.bin?name=" + urllib.parse.quote("photo\u202egpj\u2066.exe")])
+    check(rc == 0 and files(d) == ["photogpj.exe"], "exit %d, %s" % (rc, ascii(files(d))))
+
+
+@test
+def clean_up_leaves_the_windows_list_alone():
+    """oda --clean: what an unfinished download in the window's list has loaded stays."""
+    d, data = outdir("cleanlist"), os.path.join(WORK, "data-clean")
+    os.makedirs(data, exist_ok=True)
+    begin(d, 1.5, BASE + "/r/three.bin?kbps=100")
+    begin(d, 1.5, "-o", "other.bin", BASE + "/r/three.bin?kbps=100")
+    with open(os.path.join(data, "downloads.txt"), "w", encoding="utf-8") as f:
+        f.write("ODA-LIST 1\n[download]\nurl=x\nname=other.bin\nstate=done\nend\n"
+                "[download]\nurl=y\nname=three.bin\npath=%s\nstate=paused\nend\n" % os.path.join(d, "three.bin"))
+    p = subprocess.run([EXE, "-d", d, "--clean"], input=b"y\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       env=dict(ENV, ODA_DATA=data), timeout=30)
+    out = p.stdout.decode("utf-8", "replace")
+    left = os.listdir(os.path.join(d, oskit.WORK_DIR))
+    check(p.returncode == 0 and sorted(left) == ["three.bin.ulpart", "three.bin.ulstate"], "%s\n%s" % (left, out))
 
 
 @test
@@ -844,6 +1105,13 @@ def finished_files_get_the_attachment_check():
     rc, out, _ = run(["-d", d, "-o", "three.bin", url])
     check(rc == 0 and os.listdir(d).count("three.bin") == 1 and not os.path.exists(os.path.join(d, "three (1).bin")),
           "downloaded again:\n" + out)
+    # a folder whose path is too long for Windows' check: checked under a short second name
+    deep = os.path.join(d, *(["very long folder name"] * 12))
+    rc, out, _ = run(["-d", deep, "-o", "three.bin", url])
+    check(rc == 0, "failed:\n" + out)
+    check("ZoneId=3" in zone_of(oskit.long_path(os.path.join(deep, "three.bin"))), "no internet mark on a long path:\n" + out)
+    check(os.listdir(oskit.long_path(deep)) == ["three.bin"] and
+          not [f for r, _, fs in os.walk(oskit.long_path(d)) for f in fs if f.startswith("oda-check")], "the second name was left behind")
 
 
 @test
@@ -1087,6 +1355,12 @@ def native_host_protocol():
                                     "verify": True}).encode()])
     check(res[0].get("ok") is False and res[0].get("status") == 403, "403 must be refused: %s" % res[0])
     check(res[1].get("ok") is False and "web page" in res[1].get("error", ""), "a login page must be refused: %s" % res[1])
+    # the answer to a form: asking for the link alone gives something else than the browser's file
+    ask = {"action": "download", "url": BASE + "/form/report.zip", "filename": "report.zip", "verify": True}
+    rc, res = exchange([json.dumps(dict(ask, **more)).encode() for more in (
+        {}, {"size": 1200000, "mime": "application/zip"}, {"mime": "application/zip"},
+        {"url": BASE + "/r/three.bin", "filename": "three.bin", "size": 2999999})])
+    check(not any(r.get("ok") for r in res) and len(res) == 4, "another file must be refused: %s" % res)
     # the video's qualities (#9): without yt-dlp a clear "no", never a hang; other links refused
     rc, res = exchange([json.dumps({"action": "formats", "url": BASE + "/videopage/clip.mp4"}).encode(),
                         json.dumps({"action": "formats", "url": "file:///C:/Windows/win.ini"}).encode()])

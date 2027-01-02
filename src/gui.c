@@ -21,6 +21,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <io.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <uxtheme.h>
@@ -46,6 +47,7 @@
 #define WM_APP_COLSIZED  (WM_APP + 10)  /* the user resized column wParam */
 #define WM_APP_UPDATE    (WM_APP + 11)  /* lParam: malloc'ed upd_job (a check finished) */
 #define WM_APP_UPDREADY  (WM_APP + 12)  /* wParam 1 = the new setup is downloaded */
+#define WM_APP_SAVELIST  (WM_APP + 13)  /* save the list now */
 
 #define TIMER_TICK   1
 #define TIMER_SAVE   2
@@ -588,6 +590,7 @@ static int end_write(FILE *f, char *path, char *tmp)
     /* any failed write (disk full) must keep the old file, never replace
        it with a cut-off one */
     int ok = fflush(f) == 0 && !ferror(f);
+    _commit(_fileno(f));      /* on the disk before it replaces the old one: a power cut left zeros */
     if (fclose(f) != 0) ok = 0;
     if (ok) {
         /* the old file may be open in another program for a moment (virus
@@ -976,17 +979,43 @@ static void restore_segmap(item *it)
 /* ------------------------------------------------------------------ */
 /* the download list on disk                                           */
 /* ------------------------------------------------------------------ */
+static void tray_balloon(const wchar_t *title, const char *text, DWORD flags);
+static void status_note(const wchar_t *text);
+
 static const char *STATE_NAMES[] = { "queued", "running", "paused", "done", "error" };
+
+static int    g_save_set;        /* the timer that saves the list is running */
+static double g_save_took;       /* how long it took the last time */
+static int    g_save_fails;      /* times in a row it could not be saved */
+
+static void save_soon(double sec)
+{
+    /* (never started anew: links that arrive without a pause would put it off for good) */
+    if (g_hwnd && !g_exiting && !g_save_set) g_save_set = SetTimer(g_hwnd, TIMER_SAVE, (UINT)(sec * 1000), NULL) != 0;
+}
+
+static void save_failed(void)
+{
+    char *p = path_join(data_dir(), "x");
+    int full = disk_full(p);
+    free(p);
+    if (!g_exiting && (full || g_save_fails >= 5))
+        status_note(full ? L"The download list cannot be saved: the disk is full. Please free some space."
+                         : L"The download list cannot be saved. Is its file open in another program?");
+    if (!g_exiting && full && !g_save_fails)
+        tray_balloon(L"The disk is full", "The download list cannot be saved. Please free some space.", NIIF_WARNING);
+    g_save_fails++;
+    save_soon(2);                                                              /* try again */
+}
 
 static void save_list(void)
 {
     if (g_hwnd) KillTimer(g_hwnd, TIMER_SAVE);
+    g_save_set = 0;
+    double t0 = now_sec();
     char *path, *tmp;
     FILE *f = begin_write("downloads.txt", &path, &tmp);
-    if (!f) {
-        if (g_hwnd && !g_exiting) SetTimer(g_hwnd, TIMER_SAVE, 2000, NULL);     /* try again */
-        return;
-    }
+    if (!f) { save_failed(); return; }
     fputs("ODA-LIST 1\n", f);
     for (int i = 0; i < g_n; i++) {
         item *it = g_items[i];
@@ -1012,9 +1041,10 @@ static void save_list(void)
         fputs("end\n", f);
         free(name);
     }
-    if (end_write(f, path, tmp) != 0 && g_hwnd && !g_exiting)
-        SetTimer(g_hwnd, TIMER_SAVE, 2000, NULL);                              /* try again */
+    if (end_write(f, path, tmp) != 0) save_failed();
+    else g_save_fails = 0;
     g_last_periodic_save = now_sec();
+    g_save_took = g_last_periodic_save - t0;
 }
 
 typedef struct {
@@ -1080,22 +1110,67 @@ static void record_finish(record *r)
     list_append(it);
 }
 
+static int g_list_damaged;       /* 1 = the list could not be read, 2 = the backup is used */
+
+/* The list in `path`; NULL = none. *whole = 0 when it is damaged (not a list, or holes in it). */
+static char *read_list(const char *path, int *whole)
+{
+    static const char *const MAGIC[] = { "ODA-LIST 1", OLD_LIST_MAGICS };
+    size_t len = 0;
+    char *data = read_file(path, &len);
+    for (int i = 0; !data && i < 10 && file_exists(path); i++) {      /* open in another program right now? */
+        Sleep(50);
+        data = read_file(path, &len);
+    }
+    *whole = 0;
+    if (!data) return NULL;
+    if (len >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0) { memmove(data, data + 3, len - 2); len -= 3; }   /* an editor's mark */
+    for (size_t i = 0; i < sizeof MAGIC / sizeof *MAGIC; i++) if (str_istarts(data, MAGIC[i])) *whole = 1;
+    if (*whole && strlen(data) < len) {                /* what is still there is better than nothing */
+        *whole = 0;
+        for (size_t i = 0; i < len; i++) if (!data[i]) data[i] = '\n';
+    } else if (!*whole && !strstr(data, "[download]")) { free(data); data = xstrdup(""); }
+    return data;
+}
+
+static int count_records(const char *list)
+{
+    int n = 0;
+    while (list && (list = strstr(list, "[download]")) != NULL) { n++; list++; }
+    return n;
+}
+
 static void load_list(void)
 {
-    char *path = path_join(data_dir(), "downloads.txt");
-    size_t len;
-    char *data = read_file(path, &len);
-    if (!data) {
-        char *tmp = xasprintf("%s.tmp", path);
-        data = read_file(tmp, &len);
-        free(tmp);
+    char *path = path_join(data_dir(), "downloads.txt"), *tmp = xasprintf("%s.tmp", path), *bak = xasprintf("%s.bak", path);
+    int whole;
+    char *data = read_list(path, &whole);
+    if (!whole && (data || file_exists(path))) {
+        /* damaged: never write over it. The backup is from the last start that could read the list. */
+        g_list_damaged = 1;
+        char *bad = xasprintf("%s.bad", path);
+        if (file_exists(bad)) { char *u = unique_path(bad); free(bad); bad = u; }
+        wchar_t *a = wpath(path), *b = wpath(bad);
+        CopyFileW(a, b, TRUE);
+        free(a);
+        free(b);
+        free(bad);
+        char *old = read_list(bak, &whole);
+        if (count_records(old) > count_records(data)) { free(data); data = old; g_list_damaged = 2; }
+        else free(old);
+    } else if (!data) {
+        data = read_list(tmp, &whole);
+        if (!whole) { free(data); data = NULL; }
+    } else if (strstr(data, "[download]")) {
+        wchar_t *a = wpath(path), *b = wpath(bak);
+        CopyFileW(a, b, FALSE);
+        free(a);
+        free(b);
     }
     free(path);
+    free(tmp);
+    free(bak);
     if (!data) return;
-    static const char *const MAGIC[] = { "ODA-LIST 1", OLD_LIST_MAGICS };
-    size_t mi = 0;
-    while (mi < sizeof MAGIC / sizeof *MAGIC && strncmp(data, MAGIC[mi], strlen(MAGIC[mi])) != 0) mi++;
-    if (mi == sizeof MAGIC / sizeof *MAGIC) { free(data); return; }
     record r;
     memset(&r, 0, sizeof r);
     record_clear(&r);
@@ -1150,7 +1225,8 @@ static void load_list(void)
 
 static void list_changed(void)
 {
-    if (g_hwnd && !g_exiting) SetTimer(g_hwnd, TIMER_SAVE, 600, NULL);
+    /* (a list of 10,000 is not written every moment) */
+    save_soon(g_save_took < 0.03 ? 0.6 : g_save_took < 0.1 ? g_save_took * 20 : 2);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1174,6 +1250,41 @@ static int shell_delete(const char *path, int recycle)
     return (r == 0 && !op.fAnyOperationsAborted) ? 0 : -1;
 }
 
+static volatile LONG g_deleting;
+
+static unsigned __stdcall delete_thread(void *arg)
+{
+    char *dir = arg;
+    dir_clear(dir, NULL);
+    dir_remove(dir);
+    char *o = work_outside(dir);
+    work_tidy(o);
+    free(o);
+    free(dir);
+    InterlockedDecrement(&g_deleting);
+    return 0;
+}
+
+/* A stream's folder can have 100,000 files: it gets another name right away (the same stream may be
+   started again at once) and is emptied by a thread of its own, so the window never waits for it.
+   What an exit interrupts is found by "Clean up". */
+static int delete_folder(const char *dir)
+{
+    static LONG no;
+    size_t n = str_iends(dir, ".ulhls") ? strlen(dir) - 6 : strlen(dir);
+    char *gone = xasprintf("%.*s.deleted-%lx-%ld.ulhls", (int)n, dir, (unsigned long)GetTickCount(), ++no);
+    if (file_rename(dir, gone) != 0) {                   /* in use */
+        free(gone);
+        dir_clear(dir, NULL);
+        return dir_remove(dir);
+    }
+    InterlockedIncrement(&g_deleting);
+    HANDLE h = (HANDLE)_beginthreadex(NULL, 0, delete_thread, gone, 0, NULL);
+    if (h) CloseHandle(h);
+    else delete_thread(gone);
+    return 0;
+}
+
 /* What an unfinished download has on disk, in WORK_DIR or (version 1.4.0 and
    older) next to the finished files: its partial file, a stream's segments,
    picture and sound waiting for each other. Returns how many there are. */
@@ -1195,7 +1306,7 @@ static int partials(const char *path, int del)
         }
         for (size_t i = 0; i < 2 * sizeof DIRS / sizeof *DIRS && media; i++) {
             char *n = xasprintf("%s%s", i % 2 ? name : stem, DIRS[i / 2]), *p = path_join(d, n);
-            if (dir_exists(p)) { found++; if (del) shell_delete(p, 0); }
+            if (dir_exists(p)) { found++; if (del) delete_folder(p); }
             free(n);
             free(p);
         }
@@ -1275,6 +1386,7 @@ static ul_config *build_cfg(const item *it)
     c->force_ytdlp = it->mode == MODE_YTDLP;
     c->connections = clampi(it->conns > 0 ? it->conns : g_set.conns, 1, UL_MAX_CONN);
     c->max_height = it->quality > 0 || it->quality == UL_AUDIO_ONLY ? it->quality : 0;
+    if (it->path && it->state != TS_DONE) c->resume_path = xstrdup(it->path);
     return c;
 }
 
@@ -1333,10 +1445,9 @@ static void schedule(void)
     }
 }
 
-static void tray_balloon(const wchar_t *title, const char *text, DWORD flags);
-static void status_note(const wchar_t *text);
 static void modal_begin(void);
 static void modal_end(void);
+static void pause_item(item *it);
 
 static void finalize_removal(item *it)
 {
@@ -1362,8 +1473,73 @@ static void finalize_removal(item *it)
     LeaveCriticalSection(&it->loglock);
 }
 
-/* A download thread ended (WM_APP_TASKDONE, or noticed by the timer). */
-static void task_finished(item *it)
+/* One notice at a time: when many downloads end together (1,000 small files, no network) the next one
+   only says how many. (Windows also keeps a picture for each in %TEMP%.) */
+static double g_notice_at;
+static int    g_more_done, g_more_failed;
+
+static void notice(item *it, int failed)
+{
+    if (g_notice_at > 0 && now_sec() - g_notice_at < 5) {
+        if (failed) g_more_failed++;
+        else g_more_done++;
+        return;
+    }
+    g_notice_at = now_sec();
+    if (failed) {
+        char msg[800];
+        snprintf(msg, sizeof msg, "%s\n%s", it->name, it->status[0] ? it->status : "unknown error");
+        tray_balloon(L"Download failed", msg, NIIF_ERROR);
+    } else tray_balloon(L"Download complete", it->name, NIIF_USER | NIIF_LARGE_ICON);
+    g_notify_item = it;
+}
+
+static void notice_more(void)
+{
+    if ((!g_more_done && !g_more_failed) || now_sec() - g_notice_at < 5) return;
+    char a[60] = "", b[60] = "", msg[130];
+    if (g_more_done) snprintf(a, sizeof a, "%d more download%s complete", g_more_done, g_more_done == 1 ? "" : "s");
+    if (g_more_failed) snprintf(b, sizeof b, "%d more download%s failed", g_more_failed, g_more_failed == 1 ? "" : "s");
+    snprintf(msg, sizeof msg, "%s%s%s", a, a[0] && b[0] ? "\n" : "", b);
+    tray_balloon(g_more_failed ? L"Downloads failed" : L"Downloads complete", msg,
+                 g_more_failed ? NIIF_ERROR : NIIF_USER | NIIF_LARGE_ICON);
+    g_more_done = g_more_failed = 0;
+    g_notice_at = now_sec();
+    g_notify_item = NULL;
+}
+
+/* A download stopped because the disk is full: those that wait for the same disk would fail, too, one
+   after the other. They are paused, and one notice says so. */
+static void disk_is_full(item *it)
+{
+    static double told;
+    const char *last = NULL;
+    char *mine = disk_of(it->path ? it->path : it->dir ? it->dir : g_set.dir), *other = NULL;
+    int n = 0;
+    for (int i = 0; i < g_n; i++) {
+        item *q = g_items[i];
+        if (q->state != TS_QUEUED || q->thread) continue;
+        const char *dir = is_abs_path(q->dir) ? q->dir : g_set.dir;
+        if (!last || strcmp(last, dir) != 0) { free(other); other = disk_of(dir); last = dir; }
+        if (strcmp(mine, other) == 0) { pause_item(q); n++; }
+    }
+    free(mine);
+    free(other);
+    trace("disk full: %d waiting downloads paused", n);
+    if (!n && told > 0 && now_sec() - told < 60) return;
+    told = g_notice_at = now_sec();
+    char msg[400], more[120] = "";
+    if (n) snprintf(more, sizeof more, "\n%d waiting download%s paused. Free some space, then choose \"Resume all\".", n,
+                    n == 1 ? " was" : "s were");
+    snprintf(msg, sizeof msg, "%.120s could not be finished.%s", it->name, more);
+    tray_balloon(L"The disk is full", msg, NIIF_ERROR);
+    status_note(n ? L"The disk is full: the waiting downloads were paused. Free some space, then choose \"Resume all\"."
+                  : L"The disk is full.");
+    g_notify_item = it;
+}
+
+/* A download thread ended (WM_APP_TASKDONE, or noticed by the timer). `next`: start another one */
+static void task_finished(item *it, int next)
 {
     if (!it || !it->thread) return;
     /* Never wait on the UI thread. A WM_APP_TASKDONE from an earlier run
@@ -1379,34 +1555,26 @@ static void task_finished(item *it)
     snap_update(it);
     if (it->removing) {
         finalize_removal(it);
-        schedule();
+        if (next) schedule();
         return;
     }
-    if (rc == 0) {
-        drop_cookie_file(it);
-        if (!g_exiting) {
-            tray_balloon(L"Download complete", it->name, NIIF_USER | NIIF_LARGE_ICON);
-            g_notify_item = it;
-        }
-    } else if (rc == 1 && !g_exiting && !it->resume_after) {
-        char msg[800];
-        snprintf(msg, sizeof msg, "%s\n%s", it->name, it->status[0] ? it->status : "unknown error");
-        tray_balloon(L"Download failed", msg, NIIF_ERROR);
-        g_notify_item = it;
-    }
+    if (rc == 0) drop_cookie_file(it);
+    if (!g_exiting && rc == 1 && it->t->disk_full) disk_is_full(it);
+    else if (!g_exiting && (rc == 0 || (rc == 1 && !it->resume_after))) notice(it, rc);
     if (it->resume_after) {
         it->resume_after = 0;
         if (rc != 0) it->state = TS_QUEUED;
     }
     redraw_item(it);
     list_changed();
+    if (!next) return;
     schedule();
     update_try_install();                   /* a waiting update goes in once nothing downloads */
 }
 
 static void pause_item(item *it)
 {
-    trace("pause %s (state %d, thread %d)", it->name, it->state, it->thread != NULL);
+    if (it->thread || it->state != TS_QUEUED) trace("pause %s (state %d, thread %d)", it->name, it->state, it->thread != NULL);
     if (it->thread) {
         it->t->abort = 1;
         it->resume_after = 0;
@@ -2601,7 +2769,7 @@ static void clean_up(HWND owner)
         for (int i = 0; i < n && r == IDYES && !g_exiting; i++) {
             /* added to the list again while the question was open? */
             if (v[i].busy || is_listed(v[i].stem)) continue;
-            if (work_remove(&v[i]) != 0) failed++;
+            if ((v[i].is_dir ? delete_folder(v[i].path) : work_remove(&v[i])) != 0) failed++;
             char *o = work_outside(v[i].path);
             work_tidy(o);
             free(o);
@@ -3170,15 +3338,19 @@ static void update_status(void)
 /* ------------------------------------------------------------------ */
 static void on_tick(void)
 {
-    /* threads that ended without their message being seen yet */
+    /* threads that ended without their message being seen yet (new ones start afterwards: those that
+       fail at once must not keep this loop busy) */
+    int ended = 0;
     for (int i = 0; i < g_n; i++) {
         item *it = g_items[i];
-        if (it->thread && WaitForSingleObject(it->thread, 0) == WAIT_OBJECT_0) task_finished(it);
+        if (it->thread && WaitForSingleObject(it->thread, 0) == WAIT_OBJECT_0) { task_finished(it, 0); ended = 1; }
     }
     for (int i = 0; i < g_ngone; i++) {
         item *it = g_gone[i];
-        if (it->thread && WaitForSingleObject(it->thread, 0) == WAIT_OBJECT_0) task_finished(it);
+        if (it->thread && WaitForSingleObject(it->thread, 0) == WAIT_OBJECT_0) { task_finished(it, 0); ended = 1; }
     }
+    if (ended) { schedule(); update_try_install(); }
+    notice_more();
     int any_running = 0, checking = 0;
     for (int i = 0; i < g_n; i++) {
         item *it = g_items[i];
@@ -4400,9 +4572,9 @@ static void stop_all_and_wait(DWORD ms)
     }
     /* collect what finished (no notifications while exiting) */
     for (int i = 0; i < g_n; i++)
-        if (g_items[i]->thread && WaitForSingleObject(g_items[i]->thread, 0) == WAIT_OBJECT_0) task_finished(g_items[i]);
+        if (g_items[i]->thread && WaitForSingleObject(g_items[i]->thread, 0) == WAIT_OBJECT_0) task_finished(g_items[i], 1);
     for (int i = 0; i < g_ngone; i++)
-        if (g_gone[i]->thread && WaitForSingleObject(g_gone[i]->thread, 0) == WAIT_OBJECT_0) task_finished(g_gone[i]);
+        if (g_gone[i]->thread && WaitForSingleObject(g_gone[i]->thread, 0) == WAIT_OBJECT_0) task_finished(g_gone[i], 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4608,6 +4780,21 @@ static void on_update_result(upd_job *j)
     free(j);
 }
 
+/* There is no memory, and waiting for it did not help: say so instead of disappearing. What is needed
+   for that was put aside at the start. */
+static void *g_spare;
+
+static void last_words(void)
+{
+    VirtualFree(g_spare, 0, MEM_RELEASE);
+    if (GetCurrentThreadId() == GetWindowThreadProcessId(g_hwnd, NULL)) save_list();
+    else SendMessageTimeoutW(g_hwnd, WM_APP_SAVELIST, 0, 0, SMTO_BLOCK | SMTO_ABORTIFHUNG, 5000, NULL);
+    MessageBoxW(NULL, L"This computer has run out of memory, and Open Download Accelerator has to close.\n\n"
+                      L"Your list is saved. Start the program again and choose \"Resume all\": unfinished downloads go on "
+                      L"where they stopped. Fewer downloads at once, or fewer connections, need less memory (Settings).",
+                L"Open Download Accelerator", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+}
+
 static void do_exit(void)
 {
     trace("exit (exiting %d, modal %d)", g_exiting, g_modal);
@@ -4626,6 +4813,7 @@ static void do_exit(void)
     clip_listen(0);
     RevokeDragDrop(g_hwnd);
     stop_all_and_wait(5000);
+    for (int i = 0; i < 100 && g_deleting; i++) Sleep(50);
     save_list();
     settings_save();
     update_install(0);                      /* a downloaded update installs as Open Download Accelerator closes */
@@ -4809,6 +4997,9 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_set.updates && (long long)time(NULL) - g_set.update_checked >= 23 * 3600) start_update_check(0);
         }
         return 0;
+    case WM_APP_SAVELIST:
+        save_list();
+        return 0;
     case WM_APP_UPDATE:
         on_update_result((upd_job *)lp);
         return 0;
@@ -4830,7 +5021,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             PostMessageW(hwnd, WM_COMMAND, IDM_UPDATEASK, 0);
         break;
     case WM_APP_TASKDONE:
-        task_finished((item *)lp);
+        task_finished((item *)lp, 1);
         update_toolbar();
         update_status();
         return 0;
@@ -5128,6 +5319,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
         MessageBoxW(NULL, L"Could not create the Open Download Accelerator window.", L"Open Download Accelerator", MB_OK | MB_ICONERROR);
         return 1;
     }
+    if ((g_spare = VirtualAlloc(NULL, 2 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) != NULL) g_last_words = last_words;
     load_list();
     list_changed();                  /* rewrite it as shown (running/queued came back paused) */
     g_last_periodic_save = now_sec();
@@ -5160,6 +5352,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show)
     detail_refresh(1);
     update_toolbar();
     update_status();
+    if (g_list_damaged)
+        status_note(g_list_damaged == 2 ? L"The download list was damaged: the one from the last start is used. The damaged file was kept."
+                                        : L"The download list was damaged: what could be read is shown. The damaged file was kept.");
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {

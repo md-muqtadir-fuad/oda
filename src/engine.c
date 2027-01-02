@@ -34,6 +34,7 @@ typedef struct {
     double since;    /* when its current answer began */
     double seen;     /* when it last received data (or asked for it) */
     int    warm;     /* its last answer was read to the end: the connection can be used again */
+    int    opening;  /* counted in g_opening */
 } pace_t;
 
 typedef struct dl_ctx dl_ctx;
@@ -78,7 +79,13 @@ struct dl_ctx {
     char              last_err[256];
     char             *etag;
     char             *lastmod;
+    char             *type;           /* Content-Type */
+    int               alive;          /* connections that have not ended */
+    double            stepped;        /* when one of them gave up its place for lack of memory */
 };
+
+static volatile LONG g_workers;       /* connections of all downloads */
+static volatile LONG g_opening;       /* those without an answer yet: they will need more memory */
 
 #define ABORTED(c) (task_aborted((c)->t) || (c)->fatal)
 
@@ -98,6 +105,24 @@ static void set_err(dl_ctx *c, const char *msg)
     EnterCriticalSection(&c->lock);
     snprintf(c->last_err, sizeof c->last_err, "%s", msg);
     LeaveCriticalSection(&c->lock);
+}
+
+/* Memory is missing: an extra connection ends and leaves its work to the others. One at a time, what
+   that frees may be enough. 1 = the caller is the one. */
+static int step_back(dl_ctx *c)
+{
+    if (!memory_short()) return 0;
+    double now = now_sec();
+    EnterCriticalSection(&c->lock);
+    int yes = c->alive > 1 && now - c->stepped > 0.1;
+    if (yes) { c->alive--; c->stepped = now; }
+    LeaveCriticalSection(&c->lock);
+    return yes;
+}
+
+static void opened(dl_ctx *c, int id)
+{
+    if (c->pace[id].opening) { c->pace[id].opening = 0; InterlockedDecrement(&g_opening); }
 }
 
 static int64_t remaining_locked(dl_ctx *c)
@@ -245,7 +270,7 @@ static void release_segment(dl_ctx *c, int si)
     LeaveCriticalSection(&c->lock);
 }
 
-enum { FETCH_OK, FETCH_RETRY, FETCH_GIVEUP, FETCH_STOP, FETCH_BUSY };
+enum { FETCH_OK, FETCH_RETRY, FETCH_GIVEUP, FETCH_STOP, FETCH_BUSY, FETCH_LESS };
 
 /* Did the file change since the download started? The ETag of a range
    reply must differ from the first reply's. Load-balanced servers may
@@ -276,7 +301,7 @@ static int fetch_once(dl_ctx *c, int id, int si, char *buf, DWORD bufsz, char *e
     end = c->segs[si].end;
     LeaveCriticalSection(&c->lock);
 
-    if (c->handoff && pos == 0) {
+    if (pos == 0 && c->handoff) {      /* only one worker is at the start of the file */
         r = *c->handoff;               /* keep streaming the probe response */
         free(c->handoff);
         c->handoff = NULL;
@@ -298,15 +323,25 @@ static int fetch_once(dl_ctx *c, int id, int si, char *buf, DWORD bufsz, char *e
         const char *u = c->use_orig ? c->job->url : c->url;
         InterlockedIncrement(&c->nreq);
         asked = now_sec();
-        int rq = http_request(c->s, u, c->job->headers, from, req_to, 0, &r, err, errlen);
+        int rq = http_request(c->s, u, c->job->headers, from, req_to, c->job->unpack ? HTTP_TEXT : 0, &r, err, errlen);
         if (rq != 0) return rq == -2 ? FETCH_GIVEUP : FETCH_RETRY;
+        if (c->job->unpack) r.content_length = -1;        /* that of the compressed data */
+        /* A sign-in page, "the link has expired", ... with a friendly 200: it must not become
+           part of the file, and says nothing about byte ranges. It may go away again. */
+        if ((r.status == 200 || r.status == 206) && !(r.range_total >= 0 && r.range_total == c->total) &&
+            !is_web_page(c->type) && is_web_page(r.content_type)) {
+            snprintf(err, errlen, "the server sent a web page instead of the file (the link may have expired)");
+            http_close(&r);
+            if (strcmp(c->url, c->job->url) != 0) InterlockedExchange(&c->use_orig, 1);
+            return FETCH_RETRY;
+        }
         int ok;
         if (c->ranges)
             ok = (r.status == 206 && r.range_start == from &&
                   (r.range_total < 0 || r.range_total == c->total)) ||
-                 (r.status == 200 && from == 0 && (r.content_length < 0 || r.content_length == c->total));
+                 (r.status == 200 && from == 0 && r.content_length == c->total);
         else   /* a 206 without a Content-Range is a slice of unknown place, not the file */
-            ok = r.status == 200 || (r.status == 206 && r.range_start == 0);
+            ok = r.status == 200 || (r.status == 206 && r.range_start == 0 && r.range_total >= 0);
         /* the same file? (a file replaced on the server must not be mixed in) */
         if (ok && c->ranges && changed_on_server(c, &r)) {
             snprintf(err, errlen, "the file on the server changed during the download");
@@ -340,6 +375,19 @@ static int fetch_once(dl_ctx *c, int id, int si, char *buf, DWORD bufsz, char *e
                 return FETCH_GIVEUP;
             return st == 429 || st == 503 ? FETCH_BUSY : FETCH_RETRY;
         }
+        if (!c->ranges) {
+            /* From the start again: the file may be another version by now, with another length.
+               (The old length cut the new file short.) */
+            int64_t total = r.status == 206 ? r.range_total : r.content_length;
+            EnterCriticalSection(&c->lock);
+            c->total = total;
+            c->segs[si].end = end = total >= 0 ? total : INT64_MAX;
+            LeaveCriticalSection(&c->lock);
+            free(c->etag);
+            free(c->lastmod);
+            c->etag = r.etag ? xstrdup(r.etag) : NULL;
+            c->lastmod = r.last_modified ? xstrdup(r.last_modified) : NULL;
+        }
     }
 
     int result = FETCH_OK;
@@ -347,6 +395,7 @@ static int fetch_once(dl_ctx *c, int id, int si, char *buf, DWORD bufsz, char *e
     double mark = now_sec(), rate = 0;
     int64_t marked = 0;                    /* bytes since `mark` */
     LONG serving = InterlockedIncrement(&c->streaming);
+    opened(c, id);
     EnterCriticalSection(&c->lock);
     c->pace[id].since = c->pace[id].seen = mark;
     if (c->limit > 0 && serving > c->limit) c->limit = (int)serving;
@@ -402,6 +451,7 @@ static int fetch_once(dl_ctx *c, int id, int si, char *buf, DWORD bufsz, char *e
             if (!write_at(c->file, buf, (DWORD)take, pos)) {
                 char e[200];
                 snprintf(err, errlen, "cannot write to disk: %s", win_errstr(GetLastError(), e, sizeof e));
+                if (disk_full(c->job->path)) c->t->disk_full = 1;
                 InterlockedExchange(&c->fatal, 1);
                 result = FETCH_STOP;
                 break;
@@ -427,6 +477,7 @@ static int fetch_once(dl_ctx *c, int id, int si, char *buf, DWORD bufsz, char *e
             break;
         }
         if (ABORTED(c)) { result = FETCH_STOP; break; }
+        if (step_back(c)) { result = FETCH_LESS; break; }
     }
     InterlockedDecrement(&c->streaming);
     if (rate <= 0 && got_total > 0) {      /* a short answer: better a rough speed than none */
@@ -447,12 +498,21 @@ static unsigned __stdcall worker_main(void *arg)
     int64_t glim = speed_limit_get();
     DWORD bufsz = ((c->cfg->speed_limit > 0 && c->cfg->speed_limit < 4 * BUF_SIZE) ||
                    (glim > 0 && glim < 4 * BUF_SIZE)) ? 16384 : BUF_SIZE;
-    char *buf = xmalloc(bufsz);
+    if (InterlockedIncrement(&g_workers) > 64 && bufsz > 65536) bufsz = 65536;     /* 640 large ones are 160 MB */
+    /* an extra connection only when there is enough memory for all that are being opened */
+    int opening = InterlockedIncrement(&g_opening), room = !w->id || memory_room(MEMORY_RESERVE + (size_t)opening * (256 << 10));
+    c->pace[w->id].opening = 1;
+    char *buf = room ? try_malloc(bufsz) : NULL;
+    for (int i = 0; room && !buf && i < (w->id ? 1 : 50) && !ABORTED(c); i++) {
+        if (i) ctx_sleep(c, 100);
+        buf = try_malloc(bufsz = 16384);
+    }
     char err[256];
-    int si = w->seg, attempt = 0, barren = 0;
+    int si = w->seg, attempt = 0, barren = 0, lean = 0, left = 0;     /* left: gone already for step_back() */
     int64_t best = -1;      /* furthest position reached in this segment */
 
-    while (!ABORTED(c)) {
+    if (!buf && room) set_err(c, "not enough memory");
+    while (buf && !ABORTED(c)) {
         if (si < 0) {
             si = acquire_segment(c, w->id);
             if (si < 0) {
@@ -475,6 +535,7 @@ static unsigned __stdcall worker_main(void *arg)
         err[0] = 0;
         int r = fetch_once(c, w->id, si, buf, bufsz, err, sizeof err);
         if (r == FETCH_STOP) { if (c->fatal && err[0]) set_err(c, err); break; }
+        if (r == FETCH_LESS) { left = 1; break; }
 
         /* Only real forward progress resets the retry budget. Without range
            support every retry starts again at byte 0, which is not progress. */
@@ -515,6 +576,8 @@ static unsigned __stdcall worker_main(void *arg)
         if (r == FETCH_OK) r = FETCH_RETRY;
         if (advanced) attempt = 0;
         set_err(c, err[0] ? err : "connection closed early");
+        if (step_back(c)) { left = 1; break; }
+        if (memory_short() && lean++ < 100) { ctx_sleep(c, 300); continue; }      /* not the server's fault */
         attempt++;
         if ((r == FETCH_GIVEUP && attempt >= 2) || attempt > c->cfg->retries) {
             InterlockedExchange(&c->gave_up, 1);
@@ -530,6 +593,13 @@ static unsigned __stdcall worker_main(void *arg)
         http_session_interrupt(c->s, 1);
         http_session_cancel(c->s);
     }
+    if (!left) {
+        EnterCriticalSection(&c->lock);
+        c->alive--;
+        LeaveCriticalSection(&c->lock);
+    }
+    opened(c, w->id);
+    InterlockedDecrement(&g_workers);
     free(buf);
     return 0;
 }
@@ -557,6 +627,8 @@ static void save_state(dl_ctx *c, const char *path)
     if (!f) { free(tmp); return; }
     fprintf(f, "ULSTATE 1\nurl %s\ntotal %lld\netag %s\nlastmod %s\n", c->job->url,
             (long long)total, c->etag ? c->etag : "", c->lastmod ? c->lastmod : "");
+    if (c->type && !strpbrk(c->type, "\r\n")) fprintf(f, "type %s\n", c->type);
+    if (c->cfg->source) fprintf(f, "source %s\n", c->cfg->source);
     for (int i = 0; i < n; i++)
         if (snap[i].pos < snap[i].end)
             fprintf(f, "seg %lld %lld\n", (long long)snap[i].pos, (long long)snap[i].end);
@@ -566,6 +638,30 @@ static void save_state(dl_ctx *c, const char *path)
     if (ok) file_rename(tmp, path);
     else file_delete(tmp);
     free(tmp);
+}
+
+int dl_saved_read(const char *path, dl_saved *v)
+{
+    memset(v, 0, sizeof *v);
+    v->total = -1;
+    char *txt = read_file(path, NULL), *save = NULL;
+    for (char *l = txt ? strtok_r(txt, "\r\n", &save) : NULL; l; l = strtok_r(NULL, "\r\n", &save)) {
+        if (strncmp(l, "seg ", 4) == 0) break;
+        if (strncmp(l, "url ", 4) == 0 && !v->url) v->url = xstrdup(l + 4);
+        else if (strncmp(l, "source ", 7) == 0 && !v->source) v->source = xstrdup(l + 7);
+        else if (strncmp(l, "type ", 5) == 0 && !v->type) v->type = xstrdup(l + 5);
+        else if (strncmp(l, "total ", 6) == 0) v->total = _strtoi64(l + 6, NULL, 10);
+    }
+    free(txt);
+    return v->url != NULL;
+}
+
+void dl_saved_free(dl_saved *v)
+{
+    free(v->url);
+    free(v->source);
+    free(v->type);
+    memset(v, 0, sizeof *v);
 }
 
 static int load_state(dl_ctx *c, const char *path)
@@ -692,7 +788,7 @@ static void set_sparse(HANDLE h, BOOLEAN on)
 /* ------------------------------------------------------------------ */
 /* Without an ETag nothing proves the server still has the file we started
    on. Compare one already-downloaded piece (up to 64 KB) with the server.
-   Returns 0 only when it definitely differs. */
+   Returns 1 = the same, 0 = it definitely differs, -1 = cannot tell. */
 static int sample_matches(dl_ctx *c, const char *part)
 {
     seg_t s[MAX_SEGS];
@@ -707,23 +803,61 @@ static int sample_matches(dl_ctx *c, const char *part)
         if (s[i].end > cursor) cursor = s[i].end;
     }
     if (from < 0 && cursor < c->total) { from = cursor; len = c->total - cursor; }
-    if (from < 0 || len <= 0) return 1;
+    if (from < 0 || len <= 0) return -1;
     if (len > 65536) len = 65536;
 
     char err[256];
     size_t got = 0;
     char *remote = http_get_body(c->s, c->url, c->job->headers, from, from + len - 1, 0, &got, NULL, 2,
                                  err, sizeof err, NULL);
-    if (!remote) return 1;                            /* cannot tell: keep the progress */
+    if (!remote) return -1;                           /* keep the progress */
     char *local = xmalloc((size_t)len);
     FILE *f = fopen_u8(part, "rb");
-    int same = 1;
+    int same = -1;
     if (f && _fseeki64(f, from, SEEK_SET) == 0 && fread(local, 1, (size_t)len, f) == (size_t)len)
         same = got == (size_t)len && memcmp(local, remote, (size_t)len) == 0;
     if (f) fclose(f);
     free(local);
     free(remote);
     return same;
+}
+
+int dl_belongs(http_session *s, const ul_config *cfg, const dl_job *job, const http_response *probe)
+{
+    char *base = work_base(job->path), *part = xasprintf("%s.ulpart", base), *state = xasprintf("%s.ulstate", base);
+    dl_saved v;
+    int yes = 1;
+    if (!file_exists(part) || !dl_saved_read(state, &v)) goto out;       /* nothing of anybody's */
+    if (cfg->source && v.source) yes = strcmp(cfg->source, v.source) == 0;
+    else if (strcmp(v.url, job->url) != 0) {
+        dl_ctx *c = xcalloc(1, sizeof *c);
+        c->s = s;
+        c->t = http_task(s);
+        c->cfg = cfg;
+        c->job = job;
+        c->url = job->url;
+        c->total = probe->status == 206 && probe->range_start == 0 ? probe->range_total : -1;
+        c->etag = probe->etag ? xstrdup(probe->etag) : NULL;
+        c->lastmod = probe->last_modified ? xstrdup(probe->last_modified) : NULL;
+        size_t a = strcspn(v.url, "?#"), b = strcspn(job->url, "?#");
+        yes = c->total > 0 && load_state(c, state) && file_size(part) == c->total;
+        /* Another token in the link, another server: the data tells. (An ETag alone does not: it is
+           often only size and time, and two files made together have the same one.) */
+        int same_place = a == b && strncmp(v.url, job->url, a) == 0;
+        if (yes && !(same_place && c->etag && *c->etag)) {
+            int m = sample_matches(c, part);
+            yes = same_place ? m != 0 : m == 1;
+        }
+        free(c->etag);
+        free(c->lastmod);
+        free(c);
+    }
+    dl_saved_free(&v);
+out:
+    free(base);
+    free(part);
+    free(state);
+    return yes;
 }
 
 /* Without an ETag nothing told us the file stayed the same while it came
@@ -761,9 +895,10 @@ static int spots_match(dl_ctx *c, const char *part)
 }
 
 /* One complete attempt. *fallback is set when the server refused byte
-   ranges to the extra connections: the caller retries with one connection. */
+   ranges to the extra connections: the caller retries with one connection.
+   *type is the kind of file the first attempt got. */
 static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
-                       http_response *probe_in, int *fallback)
+                       http_response *probe_in, int *fallback, char **type)
 {
     ul_task *t = http_task(s);
     char err[256], a[32], b[32];
@@ -776,11 +911,16 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
         int ok = 0;
         for (int attempt = 0; attempt <= 3 && !task_aborted(t); attempt++) {
             if (attempt) task_sleep(t, 1000);
-            int rq = http_request(s, job->url, job->headers, 0, -1, 0, &probe, err, sizeof err);
+            int rq = http_request(s, job->url, job->headers, job->unpack ? -1 : 0, -1, job->unpack ? HTTP_TEXT : 0,
+                                  &probe, err, sizeof err);
             if (rq == 0) { ok = 1; break; }
             if (rq == -2) break;
         }
         if (!ok) { tlog(t, LOG_ERR, "%s", task_aborted(t) ? "cancelled" : err); return task_aborted(t) ? 2 : 1; }
+    }
+    if (job->unpack) {                     /* a length would be that of the compressed data, a part useless */
+        probe.content_length = -1;
+        if (probe.status == 206) probe.status = 0;
     }
     /* A 206 that does not start at byte 0 cannot be streamed into the file
        from the start: ask again for the whole file without a range. */
@@ -797,6 +937,12 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
         http_close(&probe);
         return 1;
     }
+    if (*type && !is_web_page(*type) && is_web_page(probe.content_type)) {
+        tlog(t, LOG_ERR, "the server sent a web page instead of the file (the link may have expired)");
+        http_close(&probe);
+        return 1;
+    }
+    if (!*type && probe.content_type) *type = xstrdup(probe.content_type);
 
     dl_ctx *c = xcalloc(1, sizeof *c);
     InitializeCriticalSection(&c->lock);
@@ -815,13 +961,16 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
     }
     c->etag = probe.etag ? xstrdup(probe.etag) : NULL;
     c->lastmod = probe.last_modified ? xstrdup(probe.last_modified) : NULL;
+    c->type = probe.content_type ? xstrdup(probe.content_type) : NULL;
     char *worker_url = xstrdup(probe.final_url ? probe.final_url : job->url);
     c->url = worker_url;
 
     char *base = work_base(job->path), *part = xasprintf("%s.ulpart", base), *state = xasprintf("%s.ulstate", base);
     const char *name = path_basename(job->path);
+    char *path = xstrdup(job->path);          /* the name it gets in the end */
     int resumed = 0, rc = 1;
     int64_t already = 0;
+    disk_claim *claim = NULL;
     worker_t *ws = NULL;
     HANDLE th[UL_MAX_CONN];
     int nth = 0;
@@ -844,18 +993,18 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
             tlog(t, LOG_WARN, "the file on the server changed since the last run, starting over");
         }
     }
-    /* starting fresh: an old checkpoint must never be applied to the new data */
-    if (!resumed) file_delete(state);
 
     /* free space check */
     if (c->total > 0) {
         EnterCriticalSection(&c->lock);
         int64_t need = resumed ? remaining_locked(c) : c->total;
         LeaveCriticalSection(&c->lock);
-        int64_t fr = disk_free(job->path);
-        if (fr >= 0 && fr < need) {
+        int64_t room;
+        claim = disk_claim_new(job->path, need, &room);
+        if (!claim) {
             tlog(t, LOG_ERR, "not enough disk space (need %s, have %s)",
-                 fmt_size(need, a, sizeof a), fmt_size(fr, b, sizeof b));
+                 fmt_size(need, a, sizeof a), fmt_size(room, b, sizeof b));
+            if (room < 5 * (int64_t)DISK_RESERVE) t->disk_full = 1;      /* (a small file may still fit) */
             http_close(&probe);
             goto out;
         }
@@ -873,10 +1022,15 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
     }
     free(wpart);
     if (c->file == INVALID_HANDLE_VALUE) {
-        tlog(t, LOG_ERR, "cannot create %s: %s", part, win_errstr(open_err, err, sizeof err));
         http_close(&probe);
+        /* started at the same moment by another program, or just finished by it */
+        if (open_err == ERROR_SHARING_VIOLATION || (resumed && !file_exists(part))) { rc = DL_BUSY; goto out; }
+        tlog(t, LOG_ERR, "cannot create %s: %s", part, win_errstr(open_err, err, sizeof err));
         goto out;
     }
+    /* Starting fresh: an old checkpoint must never be applied to the new data. (Not before the
+       file is ours: the checkpoint may be another program's.) */
+    if (!resumed) file_delete(state);
     if (!resumed && c->total > 0) {
         /* sparse + preallocated: writing at any offset is instant (no
            zero-filling of the gap on NTFS) */
@@ -951,11 +1105,15 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
             c->segs[i].owner = i;
         }
     }
+    c->alive = conns;
     LeaveCriticalSection(&c->lock);
     for (int i = 0; i < conns; i++) {
         ws[i].thread = (HANDLE)_beginthreadex(NULL, 0, worker_main, &ws[i], 0, NULL);
-        if (ws[i].thread) th[nth++] = ws[i].thread;
-        else if (ws[i].seg >= 0) release_segment(c, ws[i].seg);   /* another worker takes it */
+        if (ws[i].thread) { th[nth++] = ws[i].thread; continue; }
+        if (ws[i].seg >= 0) release_segment(c, ws[i].seg);        /* another worker takes it */
+        EnterCriticalSection(&c->lock);
+        c->alive--;
+        LeaveCriticalSection(&c->lock);
     }
     if (nth == 0) {
         tlog(t, LOG_ERR, "cannot start download threads");
@@ -972,6 +1130,14 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
         speed = speedo_add(&sp, tm, c->sess_bytes);
         publish(c, speed);
         if (c->ranges && tm - last_save > 2.0) { save_state(c, state); last_save = tm; }
+        int64_t left = c->total >= 0 ? t->total - t->done : -1;
+        disk_claim_set(claim, left);
+        if (conns > 1) memory_room(MEMORY_RESERVE);       /* if not: see step_back() */
+        if (!all_done && !c->fatal && disk_low(job->path, left)) {
+            set_err(c, "the disk is full");
+            t->disk_full = 1;
+            InterlockedExchange(&c->fatal, 1);
+        }
         if ((task_aborted(t) || c->fatal) && !all_done) {
             /* Stop now: close the connections the workers may be blocked on,
                and wait until every one of them has really exited (they use
@@ -1011,17 +1177,21 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
                              "tag to notice that sooner) - the mixed data was discarded; start it again to get "
                              "the new version.");
             rc = 1;
-        } else if (file_rename(part, job->path) != 0) {
+        } else if (file_place(part, &path, job->replace) != 0) {
             tlog(t, LOG_ERR, "download finished but could not rename %s: %s", part,
                  win_errstr(GetLastError(), err, sizeof err));
             rc = 1;
         } else {
             file_delete(state);
-            file_meta_write(job->path, c->etag, c->lastmod);   /* for "already downloaded" checks */
+            file_meta_write(path, c->etag, c->lastmod);        /* for "already downloaded" checks */
             tlog(t, LOG_OK, "  Done: %s in %.1fs (avg %s/s)", fmt_size(c->total, a, sizeof a), elapsed,
                  fmt_size((int64_t)(elapsed > 0 ? (double)c->sess_bytes / elapsed : 0), b, sizeof b));
-            tlog(t, LOG_DIM, "  Saved to %s", job->path);
-            rc = task_scan(t, cfg, job->path, job->url);
+            if (strcmp(path, job->path) != 0) {
+                tlog(t, LOG_INFO, "  There is another file called %s by now: it was left alone.", name);
+                task_set_file(t, path_basename(path), path);
+            }
+            tlog(t, LOG_DIM, "  Saved to %s", path);
+            rc = task_scan(t, cfg, path, job->url);
         }
     } else {
         con_progress_end();
@@ -1045,6 +1215,11 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
             rc = 1;
         } else {
             if (c->ranges) save_state(c, state);
+            else {                         /* of no use: the next start begins again */
+                CloseHandle(c->file);
+                c->file = INVALID_HANDLE_VALUE;
+                file_delete(part);
+            }
             if (aborted) {
                 tlog(t, LOG_WARN, c->ranges ? "paused - start it again to resume."
                                             : "stopped - this server cannot resume, so the next start begins again.");
@@ -1058,6 +1233,7 @@ static int dl_run_once(http_session *s, const ul_config *cfg, const dl_job *job,
     }
 
 out:
+    disk_claim_end(claim);
     for (int i = 0; i < nth; i++) CloseHandle(th[i]);
     free(ws);
     if (c->handoff) { http_close(c->handoff); free(c->handoff); }
@@ -1067,8 +1243,10 @@ out:
     DeleteCriticalSection(&c->lock);
     free(c->etag);
     free(c->lastmod);
+    free(c->type);
     free(worker_url);
     free(c);
+    free(path);
     free(base);
     free(part);
     free(state);
@@ -1078,12 +1256,14 @@ out:
 int dl_run(http_session *s, const ul_config *cfg, const dl_job *job, http_response *probe_in)
 {
     int fallback = 0;
-    int rc = dl_run_once(s, cfg, job, probe_in, &fallback);
+    char *type = NULL;
+    int rc = dl_run_once(s, cfg, job, probe_in, &fallback, &type);
     if (rc == 1 && fallback && !task_aborted(http_task(s))) {
         tlog(http_task(s), LOG_WARN, "the server allows only one connection for this file - continuing with one");
         dl_job one = *job;
         one.connections = 1;
-        rc = dl_run_once(s, cfg, &one, NULL, &fallback);
+        rc = dl_run_once(s, cfg, &one, NULL, &fallback, &type);
     }
+    free(type);
     return rc;
 }

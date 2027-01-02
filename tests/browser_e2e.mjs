@@ -204,6 +204,10 @@ try {
     return took;
   };
   ok("caught without Alt", await takes());
+  await takes({ totalBytes: 3000007, fileSize: -1, mime: "application/pdf" });
+  const told = (await jobsSent()).pop();
+  ok("Open Download Accelerator is told what the browser is getting", told.size === 3000007 && told.mime === "application/pdf" &&
+     told.verify === true, JSON.stringify(told));
 
   const pgInfo = (await json("/json/list")).find((t) => t.id === tabTarget);
   const page = await new CDP(pgInfo.webSocketDebuggerUrl).open();

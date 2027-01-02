@@ -186,6 +186,37 @@ int main(void)
     for (int i = 0; i < 1000; i++) speed_limit_take(NULL, 1 << 20);
     CHECK(now_sec() - t0 < 0.1, "limiter off still waited");
 
+    /* room on the disk: what the running downloads still need is not there for the next one */
+    int64_t room = -1, all = disk_free("unit-test.bin");
+    CHECK(all > 64 << 20, "the disk of the tests has less than 64 MB left");
+    disk_claim *d1 = disk_claim_new("unit-test.bin", all - (32 << 20), &room);
+    CHECK(d1 && room > all - (16 << 20), "the first one fits: %lld of %lld", (long long)room, (long long)all);
+    disk_claim *d2 = disk_claim_new("unit-test.bin", 48 << 20, &room);
+    CHECK(!d2 && room < 48 << 20, "both together do not: %lld", (long long)room);
+    disk_claim_set(d1, 1 << 20);
+    d2 = disk_claim_new("unit-test.bin", 48 << 20, &room);
+    CHECK(d2 != NULL, "the first one is nearly done: %lld", (long long)room);
+    disk_claim_end(d2);
+    disk_claim_end(d1);
+    CHECK(!disk_full("unit-test.bin") && !disk_low("unit-test.bin", -1), "the disk is not full");
+
+    /* xstrndup(text, limit): the text may be shorter than the limit, nothing behind it is read */
+#ifdef _WIN32
+    DWORD old;
+    char *two = VirtualAlloc(NULL, 8192, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    CHECK(two && VirtualProtect(two + 4096, 4096, PAGE_NOACCESS, &old), "guard page");
+    char *edge = two + 4096 - 6;
+    memcpy(edge, "title", 6);
+#else
+    const char *edge = "title";
+#endif
+    char *all5 = xstrndup(edge, 500), *first3 = xstrndup(edge, 3);
+    CHECK(!strcmp(all5, "title") && !strcmp(first3, "tit"), "xstrndup: [%s] [%s]", all5, first3);
+    free(all5); free(first3);
+#ifdef _WIN32
+    VirtualFree(two, 0, MEM_RELEASE);
+#endif
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

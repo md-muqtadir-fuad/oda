@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+Fixes from an independent review of the whole program and from an overload test: what happens when two things collide,
+when a server answers oddly, and when memory or disk run out.
+
+### Fixed
+- **Nothing that is already there is replaced.** A file that is saved under the same name while a download runs stays
+  as it is, and the download gets another name, such as "report (1).pdf".
+- **Two downloads with the same name keep apart**, also when both are paused and started again, in the window and on
+  the command line. Starting the same link several times at once works.
+- A paused HLS stream no longer goes on with the data of another stream whose link differs only after the "?". A
+  stream with a new token in its link still goes on where it stopped.
+- **An expired link keeps what is already there.** When the server answers with a sign-in page or an error message
+  instead of the file, the download stops with an error and the part on the disk stays; before, the page was saved
+  as the file.
+- When a connection breaks off, the answer to the next try is checked: a web page or a file of another length is no
+  longer built into the result.
+- The browser keeps its own download when the server sends Open Download Accelerator something else than it sends the
+  browser, for example because the file is the answer to a form.
+- Torrents: pieces from an earlier run are read again before a torrent counts as complete, and damaged ones are
+  downloaded again.
+- *Clean up* on the command line (`oda --clean`) leaves paused downloads alone that are in the window's list.
+- A damaged download list is kept as `downloads.txt.bad` and the copy from the last start is used; before, the window
+  started with an empty list. Lists are written to the disk before they replace the old one.
+- **Little memory:** the downloads use fewer connections instead of the program disappearing without a word. If even
+  that does not help, it saves the list and says why it has to close.
+- **Full disk:** the downloads that wait are paused with one notice, instead of failing one after the other. Room that
+  running downloads still need is counted, so that the ones that were started can finish. The last 20 MB of the disk
+  with the list are left free.
+- Links that arrive one after the other are saved while they arrive. (They were lost when the program was ended by
+  force before there was a break.)
+- Many downloads with many connections from one server no longer fail with "The operation timed out".
+- Deleting a large unfinished stream no longer freezes the window.
+- When many downloads end together, one notice says how many.
+- What was downloaded of a file that the server cannot continue is deleted when it fails or is paused: it was of no use.
+- Video sites: `-o NAME` for a second video no longer answers "Already downloaded".
+- Files that a server sends compressed without being asked to are unpacked.
+- HLS streams with more than one initialization segment (`EXT-X-MAP`) are joined correctly.
+- Finished files with a very long path (260 characters and more) are marked as coming from the internet and checked by
+  the antivirus too.
+- Very long cookies no longer push out the others, and a cookie for a whole ending such as ".com" is refused.
+- Invisible characters that turn the direction of writing around are removed from file names: they can make a program
+  look like a picture.
+
 ## 1.5.2 (2027-01-02)
 
 ### Changed

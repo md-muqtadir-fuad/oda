@@ -342,6 +342,27 @@ static void items_free(yt_item *items, int n)
     free(items);
 }
 
+/* Where this video goes: *final, or "name (1)" when a file of that name is another video (the same
+   -o name for two links). Which video a file is stands in a note with it; without one, a name that
+   has the video's own title and number in it is trusted, a name the user gave (`named`) is not.
+   Returns 1 when the video is there already. */
+static int choose_final(char **final, const char *source, int named)
+{
+    char *stem = path_strip_ext(*final), *ext = xstrdup(path_ext(*final));
+    int there = 0;
+    for (int i = 1; i < 1000 && file_exists(*final) && !there; i++) {
+        char *note = dir_exists(*final) ? xstrdup("") : file_note_read(*final, "oda.source");
+        there = note ? strcmp(note, source) == 0 : !named;
+        free(note);
+        if (there) break;
+        free(*final);
+        *final = xasprintf("%s (%d)%s", stem, i, ext);
+    }
+    free(stem);
+    free(ext);
+    return there;
+}
+
 int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
 {
     ul_task *t = http_task(s);
@@ -460,10 +481,11 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
         if (it->nurls == 0) { tlog(t, LOG_ERR, "no media URL for \"%s\"", it->title); failures++; continue; }
         if (n > 1) tlog(t, LOG_INFO, "[%d/%d]", i + 1, n);
 
-        char *final;
+        char *final, *source = xstrndup(it->title, 500);
+        int named = cfg->out_name && n == 1;
         {
             char *clean;
-            if (cfg->out_name && n == 1) {
+            if (named) {
                 /* "-o clip": the name needs the video's extension; ffmpeg picks the format of a
                    merged file by it, so there it must be one ffmpeg knows */
                 static const char *const known[] = { ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts" };
@@ -483,17 +505,20 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
             free(dir);
             free(clean);
         }
-        if (file_exists(final) && !cfg->overwrite) {
+        if (!cfg->overwrite && choose_final(&final, source, named)) {
             tlog(t, LOG_OK, "Already downloaded: %s", path_basename(final));
             task_set_file(t, path_basename(final), final);
             free(final);
+            free(source);
             continue;
         }
 
         /* YouTube & co. throttle long single requests: fetch in 10 MB chunks */
         const int64_t chunk = 10LL * 1024 * 1024;
+        cfg->source = source;
         if (it->nurls == 1) {
             rc = download_url(s, cfg, it->urls[0], final, &it->hd, chunk, 0);
+            if (rc == 0) { free(final); final = task_file(t); }
         } else {
             char *stem = path_strip_ext(final);
             /* to be merged: unfinished data. Without ffmpeg, or when an earlier merge failed, two files
@@ -509,9 +534,12 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
             if (ffmpeg) cfg->scan = 0;               /* the merged file is checked instead */
             rc = download_url(s, cfg, it->urls[0], vpath, &it->hd, chunk, 0);
             if (rc == 0) {
+                free(vpath);
+                vpath = task_file(t);                /* another name when that one was taken */
                 task_set_stage(t, "%s", "audio stream");
                 rc = download_url(s, cfg, it->urls[1], apath, it->ahd.n ? &it->ahd : &it->hd, chunk, 0);
             }
+            if (rc == 0) { free(apath); apath = task_file(t); }
             cfg->scan = scan;
             if (rc == 0) {
                 if (ffmpeg) {
@@ -519,7 +547,7 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
                     task_set_file(t, path_basename(final), final);   /* show the real name, not the part */
                     task_set_stage(t, "%s", "merging");
                     task_progress(t);
-                    if (ffmpeg_merge(ffmpeg, vpath, apath, final, t) == 0) {
+                    if (ffmpeg_merge(ffmpeg, vpath, apath, &final, cfg->overwrite, t) == 0) {
                         file_delete(vpath);
                         file_delete(apath);
                         task_set_file(t, path_basename(final), final);
@@ -530,7 +558,7 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
                         if (!task_aborted(t)) {
                             for (int k = 0; k < 2; k++) {
                                 char **p = k ? &apath : &vpath, *o = work_outside(*p);
-                                if (strcmp(o, *p) != 0 && file_rename(*p, o) == 0) { char *x = *p; *p = o; o = x; }
+                                if (strcmp(o, *p) != 0 && file_place(*p, &o, 0) == 0) { char *x = *p; *p = o; o = x; }
                                 free(o);
                             }
                             task_scan(t, cfg, vpath, it->urls[0]);
@@ -549,8 +577,11 @@ int ytdlp_run(http_session *s, ul_config *cfg, const char *url)
             free(vpath);
             free(apath);
         }
+        if (rc == 0 && file_exists(final)) file_note_write(final, "oda.source", source);
+        cfg->source = NULL;
         work_tidy(final);
         free(final);
+        free(source);
         if (rc == 2) break;
         if (rc != 0) failures++;
     }

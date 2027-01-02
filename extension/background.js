@@ -84,8 +84,9 @@ const QUALITIES = new Set([0, 2160, 1440, 1080, 720, 480, 360, -1]);
 
 // mode: "auto" (let Open Download Accelerator decide), "direct" (plain file), "ytdlp" (video page)
 // verify: ask Open Download Accelerator to check it can really get the file before accepting
+// size, mime: what the browser is getting (0, "" = not known); with verify the file must be the same
 // quality: one of QUALITIES for this download; undefined = the popup's default
-async function sendToOda({ url, referer = "", filename = "", mode = "auto", verify = false, quality } = {}) {
+async function sendToOda({ url, referer = "", filename = "", mode = "auto", verify = false, size = 0, mime = "", quality } = {}) {
   if (!validUrl(url)) return { ok: false, error: "This kind of link cannot be downloaded." };
   if (!MODES.has(mode)) mode = "auto";
   if (typeof referer !== "string" || !/^https?:/i.test(referer)) referer = "";
@@ -98,13 +99,13 @@ async function sendToOda({ url, referer = "", filename = "", mode = "auto", veri
   const t = await chrome.storage.local.get({ __oda_test_sink: false, __oda_test_reply: null });
   if (t.__oda_test_sink) {
     const j = await chrome.storage.local.get({ __oda_test_jobs: [] });
-    j.__oda_test_jobs.push({ url, referer, filename, mode, verify, quality });
+    j.__oda_test_jobs.push({ url, referer, filename, mode, verify, size, mime, quality });
     await chrome.storage.local.set({ __oda_test_jobs: j.__oda_test_jobs });
     return t.__oda_test_reply || { ok: true, via: "test" };
   }
   return native({
     action: "download",
-    url, referer, filename, mode, verify, quality,
+    url, referer, filename, mode, verify, size, mime, quality,
     ua: navigator.userAgent,
     connections: s.connections,
     cookies: await cookiesFor(url),
@@ -224,7 +225,9 @@ async function maybeCapture(item) {
   // Hold the browser's copy while Open Download Accelerator checks it can really get the
   // file (some sites refuse anything but the browser). Never lose it.
   const paused = await tryCall(() => chrome.downloads.pause(item.id));
-  const res = await sendToOda({ url, referer: item.referrer || "", filename: name, mode: "direct", verify: true });
+  const size = Math.max(item.totalBytes || 0, item.fileSize || 0, 0);
+  const res = await sendToOda({ url, referer: item.referrer || "", filename: name, mode: "direct", verify: true,
+                                size, mime: item.mime || "" });
   chrome.storage.session.set({ lastCapture: { url, name, ok: !!res.ok, error: res.error || "", status: res.status || 0, at: Date.now() } });
   if (!res.ok) {
     if (paused) await tryCall(() => chrome.downloads.resume(item.id));

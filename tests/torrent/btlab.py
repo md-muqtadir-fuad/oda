@@ -754,6 +754,31 @@ def sc_kill(ih):
     record('resume after hard kill', p.returncode == 0 and 'resuming at' in txt, 'rc=%s' % p.returncode)
     check_files('content after kill/resume', tor, out, os.path.join(DATA, 'slow', 'slow.bin'))
 
+def sc_damaged(ih):
+    """a piece that was fine when the torrent was paused is damaged on the disk before it goes on: it is found and downloaded again"""
+    out = fresh(os.path.join(LAB, 'out-damaged')); log = os.path.join(LAB, 'damaged.log'); open(log, 'w').close()
+    tor = os.path.join(TOR, 'slow.torrent')
+    p = run_oda([tor], out, log, wait=False)
+    wait_progress(out, 0.25)
+    ctrl_c(p)
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
+        p.kill(); p.wait()
+    p.logf.close()
+    st = read_state(out)
+    part = [os.path.join(r, f) for r, _, fs in os.walk(out) for f in fs if f.startswith('slow.bin') and not f.endswith('.ulbt')]
+    if not st or not st['have'] or len(part) != 1:
+        record('damaged piece: the test could not pause in time', False, '%s %s' % (st and st['have'], part))
+        return
+    n = st['have'][len(st['have']) // 2]
+    with open(part[0], 'r+b') as f:
+        f.seek(n * st['plen'] + 1000)
+        f.write(b'\0' * 5000)
+    p = run_oda([tor], out, log)
+    record('resume with a damaged piece', p.returncode == 0, 'rc=%s, piece %d of %d' % (p.returncode, n, st['np']))
+    check_files('the damaged piece was downloaded again', tor, out, os.path.join(DATA, 'slow', 'slow.bin'))
+
 def sc_magnet_pause(ih):
     """pause a magnet after the metadata arrived; the rerun must not need metadata again"""
     out = fresh(os.path.join(LAB, 'out-magnet-pause')); log = os.path.join(LAB, 'magnet-pause.log'); open(log, 'w').close()
@@ -890,7 +915,7 @@ def sc_readonly(ih):
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
 
 SCENARIOS = ['single', 'multi', 'http_torrent', 'magnet', 'badmeta', 'liesize', 'pause', 'kill', 'magnet_pause', 'corrupt', 'garbage', 'hostile',
-             'magnet_ws', 'md_liars', 'shortblock', 'fixsizes', 'readonly']
+             'magnet_ws', 'md_liars', 'shortblock', 'fixsizes', 'readonly', 'damaged']
 
 def run(names):
     srv, ih = scenario_setup()

@@ -97,6 +97,8 @@ static void on_signal(int sig)
 }
 #endif
 
+static int g_disk_full;      /* the last download failed because of that */
+
 /* one link with its own copy of the settings */
 static int run_one(const ul_config *base, const char *link, const char *out_name)
 {
@@ -107,16 +109,43 @@ static int run_one(const ul_config *base, const char *link, const char *out_name
     int rc = task_run(t, cfg);
     InterlockedExchange(&g_busy, 0);
     con_progress_end();
+    g_disk_full = rc == 1 && t->disk_full;
     task_free(t);
     cfg_free(cfg);
     return rc;
+}
+
+/* Is this an unfinished download in the window's list? That one may go on with the data. */
+static int in_window_list(const char *list, const char *stem)
+{
+    int found = 0, done = 0;
+    char *name = NULL;
+    for (const char *l = list; l && *l && !found; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        size_t n = strcspn(l, "\r\n");
+        if (n == 10 && !strncmp(l, "[download]", 10)) { free(name); name = NULL; done = 0; }
+        else if (!strncmp(l, "state=done", 10)) done = 1;
+        else if (!strncmp(l, "path=", 5) || (!name && (!strncmp(l, "name=", 5) || !strncmp(l, "out_name=", 9)))) {
+            const char *v = strchr(l, '=') + 1;
+            free(name);
+            name = xstrndup(v, n - (size_t)(v - l));
+        } else if (n == 3 && !strncmp(l, "end", 3) && name && !done) {
+            char *s = work_stem(path_basename(name));
+            found = _stricmp(s, stem) == 0;
+            free(s);
+        }
+    }
+    free(name);
+    return found;
 }
 
 /* --clean: the unfinished data in the download folder and its sub-folders by type */
 static int clean_up(const ul_config *cfg)
 {
     work_item *v = NULL;
-    int n = 0, busy = 0, failed = 0;
+    int n = 0, busy = 0, failed = 0, listed = 0;
+    char *data = oda_data_dir(), *lf = path_join(data, "downloads.txt"), *list = read_file(lf, NULL);
+    free(data);
+    free(lf);
     int64_t all = 0;
     char s[32];
     for (int c = -1; c < UL_NCATS; c++) {
@@ -126,6 +155,11 @@ static int clean_up(const ul_config *cfg)
     }
     for (int i = 0; i < n; i++) {
         if (v[i].busy) { busy++; continue; }
+        if (in_window_list(list, v[i].stem)) v[i].busy = 3;
+    }
+    free(list);
+    for (int i = 0; i < n; i++) {
+        if (v[i].busy) { listed += v[i].busy == 3; continue; }
         int seen = 0;
         int64_t sum = 0;
         for (int k = 0; k < n; k++) {
@@ -139,6 +173,7 @@ static int clean_up(const ul_config *cfg)
         all += sum ? sum : 1;
     }
     if (busy) ul_log(LOG_DIM, "A download that is running right now is left alone.");
+    if (listed) ul_log(LOG_DIM, "Downloads in the list of the Open Download Accelerator window are left alone.");
     if (!all) ul_log(LOG_OK, "Nothing to clean up in %s", cfg->out_dir);
     else {
         printf("Delete this? They would start from the beginning again. [y/N] ");
@@ -463,6 +498,10 @@ int main(int argc, char **args)
             if (r == 0) ok++;
             else if (r == 2) { paused = 1; break; }
             else failed++;
+            if (g_disk_full && i + 1 < nurls) {
+                ul_log(LOG_ERR, "\nThe disk is full: the other %d link%s left out.", nurls - i - 1, nurls - i == 2 ? " was" : "s were");
+                break;
+            }
         }
         if (nurls > 1)
             ul_log(failed ? LOG_WARN : LOG_OK, "\nQueue finished: %d ok, %d failed%s", ok, failed,

@@ -872,7 +872,7 @@ BOOL WinHttpQueryHeaders(HINTERNET h, DWORD what, const wchar_t *name, void *buf
         { WINHTTP_QUERY_LAST_MODIFIED, "Last-Modified" }, { WINHTTP_QUERY_LOCATION, "Location" },
         { WINHTTP_QUERY_RETRY_AFTER, "Retry-After" }, { WINHTTP_QUERY_SET_COOKIE, "Set-Cookie" },
         { WINHTTP_QUERY_CONTENT_DISPOSITION, "Content-Disposition" }, { WINHTTP_QUERY_CONTENT_RANGE, "Content-Range" },
-        { WINHTTP_QUERY_ETAG, "ETag" },
+        { WINHTTP_QUERY_ETAG, "ETag" }, { WINHTTP_QUERY_CONTENT_ENCODING, "Content-Encoding" },
     };
     (void)name;
     hobj *o = obj_get(h, HT_REQUEST);

@@ -26,7 +26,15 @@ Paths (FILE is a file name inside ROOTDIR):
   /page              an HTML page
   /status/CODE       answers with that status code
   /lie/FILE          claims a Content-Length 1000 bytes larger than the file
+  /expiring/FILE     /r/FILE, but a sign-in page (200) while ROOT/_expired exists
+  /pageonce/FILE     /r/FILE, but the first answer breaks off and the second is a web page
+  /longer/FILE       no ranges; the first answer is half the file and breaks off, then all of it
+  /gz/FILE           compressed (Content-Encoding: gzip), whatever was asked for
+  /cookies/FILE      302 to /r/FILE with three cookies, the second one of 6000 letters
+  /widecookie/FILE   302 to http://www.another-shop.com/r/FILE with a cookie for Domain=com
+  /form/FILE         a JSON message: the file is only the answer to a form
 """
+import gzip
 import hashlib
 import json
 import os
@@ -225,15 +233,15 @@ class Handler(BaseHTTPRequestHandler):
             if first:
                 return self.simple(429, b"later", extra={"Retry-After": "4"})
             return self.send_file(fpath(parts[1]), kbps=kbps)
-        if head in ("cd", "cdstar", "cdraw") and len(parts) == 2:
+        if head in ("cd", "cdslow", "cdstar", "cdraw") and len(parts) == 2:
             name = q.get("name", ["x.bin"])[0]
             if head == "cdraw":
                 cd = q.get("h", [""])[0]
-            elif head == "cd":
+            elif head in ("cd", "cdslow"):
                 cd = 'attachment; filename="%s"' % name.replace('"', '\\"')
             else:
                 cd = "attachment; filename*=UTF-8''%s" % urllib.parse.quote(name, safe="")
-            return self.send_file(fpath(parts[1]), extra={"Content-Disposition": cd})
+            return self.send_file(fpath(parts[1]), extra={"Content-Disposition": cd}, kbps=kbps if head == "cdslow" else 0)
         if head == "empty":
             return self.simple(200, b"", ctype="application/octet-stream")
         if head == "page":
@@ -265,6 +273,53 @@ class Handler(BaseHTTPRequestHandler):
         if head == "old" and len(parts) == 2:
             # a file the server says was last modified in 2019
             return self.send_file(fpath(parts[1]), extra={"Last-Modified": "Tue, 01 Jan 2019 00:00:00 GMT"})
+        if head == "expiring" and len(parts) == 2:
+            if os.path.exists(os.path.join(ROOT, "_expired")):
+                return self.simple(200, b"<!DOCTYPE html><html><body>Please sign in</body></html>", ctype="text/html")
+            return self.send_file(fpath(parts[1]), kbps=kbps)
+        if head in ("pageonce", "longer") and len(parts) == 2:
+            first = (self.headers.get("Range") or "bytes=0-").startswith("bytes=0-")
+            with _lock:
+                n = _seen[self.path] = _seen.get(self.path, 0) + (1 if first else 0)
+            if head == "pageonce":
+                if first and n == 2:                # no length: it could be anything
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(b"<html><body>Too many downloads, try again later</body></html>" * 20)
+                    self.close_connection = True
+                    return
+                return self.send_file(fpath(parts[1]), cut=100000 if first and n == 1 else None, kbps=kbps)
+            if n > 1:
+                return self.send_file(fpath(parts[1]), ranges=False)
+            with open(fpath(parts[1]), "rb") as f:
+                half = f.read()[:os.path.getsize(fpath(parts[1])) // 2]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(half)))
+            self.end_headers()
+            self.wfile.write(half[:100000])
+            self.close_connection = True
+            return
+        if head == "gz" and len(parts) == 2:
+            with open(fpath(parts[1]), "rb") as f:
+                body = gzip.compress(f.read())
+            return self.simple(200, body, ctype="text/csv", extra={"Content-Encoding": "gzip"})
+        if head in ("cookies", "widecookie") and len(parts) == 2:
+            self.send_response(302)
+            if head == "cookies":
+                self.send_header("Location", "/r/%s" % parts[1])
+                for c in ("first=1", "long=" + "x" * 6000, "third=3"):
+                    self.send_header("Set-Cookie", c + "; Path=/")
+            else:
+                self.send_header("Location", "http://www.another-shop.com/r/%s" % parts[1])
+                self.send_header("Set-Cookie", "secret=1; Path=/; Domain=com")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if head == "form" and len(parts) == 2:
+            return self.simple(200, b'{"error": "use the form"}', ctype="application/json")
         if head == "lie" and len(parts) == 2:
             return self.send_file(fpath(parts[1]), ranges=False, lie=1000)
         if head == "toggle" and len(parts) == 2:
